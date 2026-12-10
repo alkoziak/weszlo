@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Weszło FB — Archiwum i Podgląd</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div>
+        <h1>Weszło na Facebooku</h1>
+        <p class="subtitle">Archiwum wpisów (Oracle + Supabase + GitHub Pages)</p>
+      </div>
+      <div class="stats-pill" id="stats-pill">Ładowanie danych...</div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="controls">
+      <input
+        type="search"
+        id="search-input"
+        placeholder="Szukaj w treści postów lub nagłówkach..."
+      />
+      <select id="type-filter">
+        <option value="all">Wszystkie typy</option>
+        <option value="link">Linki / Artykuły</option>
+        <option value="photo">Zdjęcia</option>
+        <option value="video">Wideo</option>
+        <option value="reel">Rolki (Reels)</option>
+        <option value="text">Tylko tekst</option>
+      </select>
+    </section>
+
+    <div id="posts-grid" class="posts-grid">
+      <p class="loading">Pobieranie postów z bazy Supabase...</p>
+    </div>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
