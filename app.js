@@ -1,6 +1,6 @@
 const SUPABASE_URL = "https://ikuiaqrblmhxerqvefdm.supabase.co";
-const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlrdWlhcXJibG1oeGVycXZlZmRtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MTEyODAsImV4cCI6MjExMjQ4NzI4MH0.Hs-gegDr4920GPZlNkYF_cvjLZUVqLH7hCnx7Sx8A_M";
-//
+const SUPABASE_ANON_KEY = "WKLEJ_TUTAJ_TWOJ_KLUCZ_ANON_PUBLIC";
+
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const state = {
@@ -131,29 +131,84 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
 
 document.getElementById("logout-btn").addEventListener("click", logoutUser);
 
-// ============ ŁADOWANIE DANYCH ============
+// ============ ŁADOWANIE WSZYSTKICH DANYCH BEZ LIMITU 1000 ============
+async function fetchAllPosts(onProgress) {
+  const cols = "post_id,url,published_at,post_type,message,external_url,external_title,media_urls,ai_analyzed,ai_analyzed_at,ai_model,sport_discipline,football_league,ekstraklasa_club,ekstraklasa_clubs,matched_match_id,sentiment,ai_reasoning,admin_override,site_likes_count";
+  const all = [];
+  const step = 1000;
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await sb
+      .from("posts")
+      .select(cols)
+      .order("published_at", { ascending: false, nullsFirst: false })
+      .order("post_id", { ascending: false })
+      .range(from, from + step - 1);
+
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (onProgress) onProgress(all.length);
+    if (data.length < step) break;
+    from += step;
+  }
+  return all;
+}
+
+async function fetchAllRows(table, orderCol = "id", ascending = true) {
+  const all = [];
+  const step = 1000;
+  let from = 0;
+  while (true) {
+    let q = sb.from(table).select("*").range(from, from + step - 1);
+    if (orderCol) q = q.order(orderCol, { ascending });
+    const { data, error } = await q;
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < step) break;
+    from += step;
+  }
+  return all;
+}
+
 async function loadAllData() {
-  const [postsRes, catRes, teamsRes, matchesRes, likesRes, commentsRes] = await Promise.all([
-    sb.from("posts").select("*").order("published_at", { ascending: false }).limit(1000),
-    sb.from("categories").select("*").order("name"),
-    sb.from("ekstraklasa_teams").select("*").order("position"),
-    sb.from("ekstraklasa_matches").select("*").order("round").order("match_date"),
-    sb.from("likes").select("*"),
-    sb.from("comments").select("*").order("created_at"),
-  ]);
+  const kpiEl = document.getElementById("kpi-grid");
+  kpiEl.innerHTML = `<div class="kpi-box"><div class="kpi-label">Ładowanie bazy danych...</div><div class="kpi-val" id="load-progress-val">0 postów</div></div>`;
 
-  state.posts = postsRes.data || [];
-  state.categories = catRes.data || [];
-  state.teams = teamsRes.data || [];
-  state.matches = matchesRes.data || [];
-  state.likes = likesRes.data || [];
-  state.comments = commentsRes.data || [];
+  try {
+    const [posts, catRes, teamsRes, matches, likes, comments] = await Promise.all([
+      fetchAllPosts((count) => {
+        const el = document.getElementById("load-progress-val");
+        if (el) el.textContent = `${count} postów...`;
+      }),
+      sb.from("categories").select("*").order("name"),
+      sb.from("ekstraklasa_teams").select("*").order("position"),
+      fetchAllRows("ekstraklasa_matches", "match_date", true),
+      fetchAllRows("likes", "id", true),
+      fetchAllRows("comments", "created_at", true),
+    ]);
 
-  populateFilterDropdowns();
-  renderDashboard();
-  renderPosts();
-  renderEkstraklasa();
-  if (state.profile.role === "admin") await loadAdminData();
+    if (catRes.error) throw catRes.error;
+    if (teamsRes.error) throw teamsRes.error;
+
+    state.posts = posts;
+    state.categories = catRes.data || [];
+    state.teams = teamsRes.data || [];
+    state.matches = matches;
+    state.likes = likes;
+    state.comments = comments;
+
+    populateFilterDropdowns();
+    renderDashboard();
+    renderPosts();
+    renderEkstraklasa();
+    if (state.profile.role === "admin") await loadAdminData();
+  } catch (err) {
+    console.error("Błąd ładowania danych:", err);
+    kpiEl.innerHTML = `<div class="card error-text">Błąd podczas ładowania danych z Supabase: ${esc(err.message || String(err))}</div>`;
+  }
 }
 
 // ============ NAWIGACJA ============
@@ -176,13 +231,12 @@ function renderDashboard() {
 
   document.getElementById("kpi-grid").innerHTML = `
     <div class="kpi-box"><div class="kpi-label">Wszystkie wpisy Weszło</div><div class="kpi-val">${state.posts.length}</div></div>
-    <div class="kpi-box"><div class="kpi-label">Przeanalizowane przez AI</div><div class="kpi-val">${analyzed.length}</div></div>
+    <div class="kpi-box"><div class="kpi-label">Przeanalizowane przez AI</div><div class="kpi-val">${analyzed.length} (${state.posts.length ? Math.round((analyzed.length / state.posts.length) * 100) : 0}%)</div></div>
     <div class="kpi-box"><div class="kpi-label">Udział Piłki Nożnej</div><div class="kpi-val">${analyzed.length ? Math.round((football.length / analyzed.length) * 100) : 0}%</div></div>
     <div class="kpi-box"><div class="kpi-label">Ekstraklasa w Piłce</div><div class="kpi-val">${football.length ? Math.round((ekstra.length / football.length) * 100) : 0}%</div></div>
     <div class="kpi-box"><div class="kpi-label">Pozytywne / Negatywne</div><div class="kpi-val">${posCount} / ${negCount}</div></div>
   `;
 
-  // Populate club filter for sentiment chart
   const clubSel = document.getElementById("sentiment-club-filter");
   const prevClub = clubSel.value;
   const clubs = [...new Set([...state.teams.map((t) => t.team_name), ...ekstra.map((p) => p.ekstraklasa_club).filter(Boolean)])].sort();
@@ -383,7 +437,7 @@ function renderPosts() {
   const start = (state.currentPage - 1) * state.perPage;
   const pageItems = list.slice(start, start + state.perPage);
 
-  document.getElementById("posts-summary").textContent = `Znaleziono ${list.length} wpisów • Strona ${state.currentPage} z ${totalPages}`;
+  document.getElementById("posts-summary").textContent = `Znaleziono ${list.length} wpisów (z ${state.posts.length} w bazie) • Strona ${state.currentPage} z ${totalPages}`;
   const isAdmin = state.profile?.role === "admin";
   const matchMap = Object.fromEntries(state.matches.map((m) => [m.match_id, m]));
 
@@ -424,16 +478,43 @@ function renderPosts() {
 
   pageItems.forEach((p) => renderEngageBar(`engage-post-${p.post_id}`, "post", p.post_id));
 
-  // Paginacja
+  // Paginacja z przyciskami Poprzednia / Następna
   const pag = document.getElementById("pagination-bar");
   pag.innerHTML = "";
+  const goTo = (page) => { state.currentPage = page; renderPosts(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+
+  if (state.currentPage > 1) {
+    const prevBtn = document.createElement("button");
+    prevBtn.className = "btn btn-sm btn-secondary";
+    prevBtn.textContent = "« Poprzednia";
+    prevBtn.onclick = () => goTo(state.currentPage - 1);
+    pag.appendChild(prevBtn);
+  }
+
+  let lastShown = 0;
   for (let i = 1; i <= totalPages; i++) {
     if (totalPages > 9 && Math.abs(i - state.currentPage) > 2 && i !== 1 && i !== totalPages) continue;
+    if (i - lastShown > 1) {
+      const dots = document.createElement("span");
+      dots.className = "muted";
+      dots.style.padding = "4px 6px";
+      dots.textContent = "...";
+      pag.appendChild(dots);
+    }
     const b = document.createElement("button");
     b.className = `btn btn-sm ${i === state.currentPage ? "btn-primary" : "btn-secondary"}`;
     b.textContent = i;
-    b.onclick = () => { state.currentPage = i; renderPosts(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    b.onclick = () => goTo(i);
     pag.appendChild(b);
+    lastShown = i;
+  }
+
+  if (state.currentPage < totalPages) {
+    const nextBtn = document.createElement("button");
+    nextBtn.className = "btn btn-sm btn-secondary";
+    nextBtn.textContent = "Następna »";
+    nextBtn.onclick = () => goTo(state.currentPage + 1);
+    pag.appendChild(nextBtn);
   }
 }
 
@@ -649,14 +730,13 @@ async function loadAdminData() {
   const [profRes, sessRes, logsRes] = await Promise.all([
     sb.from("profiles").select("*").order("created_at"),
     sb.from("user_sessions").select("*").order("last_seen_at", { ascending: false }).limit(50),
-    sb.from("ai_logs").select("*").order("created_at", { ascending: false }).limit(80),
+    sb.from("ai_logs").select("*").order("created_at", { ascending: false }).limit(200),
   ]);
 
   state.profilesList = profRes.data || [];
   const profMap = Object.fromEntries(state.profilesList.map((u) => [u.id, u]));
   const logs = logsRes.data || [];
 
-  // AI KPIs
   const totalPosts = state.posts.length;
   const donePosts = state.posts.filter((p) => p.ai_analyzed).length;
   const okLogs = logs.filter((l) => l.status === "ok");
@@ -666,11 +746,10 @@ async function loadAdminData() {
   document.getElementById("admin-ai-kpis").innerHTML = `
     <div class="kpi-box"><div class="kpi-label">Postęp AI</div><div class="kpi-val">${donePosts} / ${totalPosts} (${totalPosts ? Math.round((donePosts / totalPosts) * 100) : 0}%)</div></div>
     <div class="kpi-box"><div class="kpi-label">Śr. czas odpowiedzi AI</div><div class="kpi-val">${avgMs} ms</div></div>
-    <div class="kpi-box"><div class="kpi-label">Skuteczność (ostatnie logi)</div><div class="kpi-val">${logs.length ? Math.round((okLogs.length / logs.length) * 100) : 100}%</div></div>
+    <div class="kpi-box"><div class="kpi-label">Skuteczność (ostatnie ${logs.length} logów)</div><div class="kpi-val">${logs.length ? Math.round((okLogs.length / logs.length) * 100) : 100}%</div></div>
     <div class="kpi-box"><div class="kpi-label">Błędy / Limity AI</div><div class="kpi-val">${errLogs}</div></div>
   `;
 
-  // Users table
   document.querySelector("#admin-users-table tbody").innerHTML = state.profilesList.map((u) => `
     <tr>
       <td><strong>${esc(u.display_name)}</strong><br><span class="muted">${esc(u.email)}</span></td>
@@ -683,7 +762,6 @@ async function loadAdminData() {
     </tr>
   `).join("");
 
-  // Sessions table
   document.querySelector("#admin-sessions-table tbody").innerHTML = (sessRes.data || []).map((s) => {
     const u = profMap[s.user_id];
     return `
@@ -697,12 +775,10 @@ async function loadAdminData() {
     `;
   }).join("");
 
-  // Categories
   document.getElementById("admin-categories-list").innerHTML = state.categories.map((c) => `
     <span class="tag">${esc(c.category_type)}: ${esc(c.name)} <button class="link-btn" onclick="deleteCategory(${c.id})">✕</button></span>
   `).join("");
 
-  // AI Logs
   document.querySelector("#admin-ai-logs-table tbody").innerHTML = logs.map((l) => `
     <tr>
       <td>${fmtDate(l.created_at)}</td>
@@ -793,7 +869,6 @@ document.getElementById("edit-tags-form").addEventListener("submit", async (e) =
   await loadAllData();
 });
 
-// Admin User Modals
 document.getElementById("open-add-user-btn").addEventListener("click", () => {
   document.getElementById("user-modal-title").textContent = "Dodaj nowego użytkownika";
   document.getElementById("um-user-id").value = "";
