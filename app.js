@@ -375,7 +375,6 @@ function renderPosts() {
   list.sort((a, b) => {
     if (sortMode === "date_asc") return (a.published_at || "").localeCompare(b.published_at || "");
     if (sortMode === "site_likes_desc") return (b.site_likes_count || 0) - (a.site_likes_count || 0);
-    if (sortMode === "fb_reactions_desc") return (b.reactions_count || 0) - (a.reactions_count || 0);
     return (b.published_at || "").localeCompare(a.published_at || "");
   });
 
@@ -416,10 +415,7 @@ function renderPosts() {
             ${ext ? `<a class="ext-card" href="${ext}" target="_blank" rel="noopener noreferrer"><strong>${esc(p.external_title || "Zobacz artykuł")}</strong><div class="muted">${esc(ext)}</div></a>` : ""}
             ${thumb ? `<img class="post-media" src="${thumb}" alt="Obraz posta" loading="lazy" onerror="this.style.display='none'" />` : ""}
             ${p.ai_reasoning ? `<div class="ai-reason">🤖 <strong>AI:</strong> ${esc(p.ai_reasoning)}</div>` : ""}
-            <div class="post-metrics">
-              <span>FB: 👍 ${p.reactions_count || 0} • 💬 ${p.comments_count || 0} • 🔁 ${p.shares_count || 0}</span>
-              ${fb ? `<a href="${fb}" target="_blank" rel="noopener noreferrer" style="color:#fda4af;">Zobacz na Facebooku →</a>` : ""}
-            </div>
+            ${fb ? `<div class="post-metrics"><a href="${fb}" target="_blank" rel="noopener noreferrer" style="color:#fda4af;">Zobacz na Facebooku →</a></div>` : ""}
             <div class="engage-bar" id="engage-post-${esc(p.post_id)}"></div>
           </article>
         `;
