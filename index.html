@@ -3,41 +3,313 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Weszło FB — Archiwum i Podgląd</title>
+  <title>Analizator Weszło FB — Badanie Profilu & Ekstraklasa</title>
   <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="container topbar-inner">
-      <div>
-        <h1>Weszło na Facebooku</h1>
-        <p class="subtitle">Archiwum wpisów (Oracle + Supabase + GitHub Pages)</p>
+  <!-- EKRAN LOGOWANIA (BLOKADA HASŁEM) -->
+  <div id="login-screen" class="login-wrapper">
+    <div class="login-card">
+      <div class="brand-badge">WESZŁO ANALYTICA</div>
+      <h1>Panel Badania Profilu Weszło</h1>
+      <p class="muted">Dostęp zabezpieczony hasłem. Zaloguj się kontem nadanym przez administratora.</p>
+      <form id="login-form">
+        <label>E-mail
+          <input type="email" id="login-email" required placeholder="twoj@email.pl" />
+        </label>
+        <label>Hasło
+          <input type="password" id="login-password" required placeholder="••••••••" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-full">Zaloguj się</button>
+        <p id="login-error" class="error-text"></p>
+      </form>
+    </div>
+  </div>
+
+  <!-- GŁÓWNA APLIKACJA (WIDOCZNA PO ZALOGOWANIU) -->
+  <div id="app-shell" class="hidden">
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <div class="brand-area">
+          <h1>Weszło FB Analytica</h1>
+          <span class="user-badge" id="current-user-label"></span>
+        </div>
+        <nav class="nav-tabs" id="main-nav">
+          <button class="tab-btn active" data-tab="charts">📊 Wykresy i Analiza</button>
+          <button class="tab-btn" data-tab="posts">📰 Baza Postów</button>
+          <button class="tab-btn" data-tab="ekstraklasa">⚽ Ekstraklasa</button>
+          <button class="tab-btn hidden" id="admin-tab-btn" data-tab="admin">🛡️ Panel Admina</button>
+        </nav>
+        <button id="logout-btn" class="btn btn-ghost">Wyloguj</button>
       </div>
-      <div class="stats-pill" id="stats-pill">Ładowanie danych...</div>
-    </div>
-  </header>
+    </header>
 
-  <main class="container">
-    <section class="controls">
-      <input
-        type="search"
-        id="search-input"
-        placeholder="Szukaj w treści postów lub nagłówkach..."
-      />
-      <select id="type-filter">
-        <option value="all">Wszystkie typy</option>
-        <option value="link">Linki / Artykuły</option>
-        <option value="photo">Zdjęcia</option>
-        <option value="video">Wideo</option>
-        <option value="reel">Rolki (Reels)</option>
-        <option value="text">Tylko tekst</option>
-      </select>
-    </section>
+    <main class="container">
+      <!-- ZAKŁADKA 1: WYKRESY -->
+      <section id="tab-charts" class="tab-panel">
+        <div class="kpi-grid" id="kpi-grid"></div>
 
-    <div id="posts-grid" class="posts-grid">
-      <p class="loading">Pobieranie postów z bazy Supabase...</p>
+        <div class="charts-grid">
+          <div class="card chart-card" data-chart-id="chart_disciplines">
+            <div class="card-head">
+              <h3>Dyscypliny sportowe (%)</h3>
+              <div class="chart-actions">
+                <select class="chart-type-select" data-chart="disciplines">
+                  <option value="pie">Kołowy</option>
+                  <option value="doughnut">Pierścieniowy</option>
+                  <option value="bar">Słupkowy</option>
+                  <option value="hbar">Poziomy</option>
+                </select>
+                <button class="btn btn-sm btn-secondary download-png-btn" data-chart="disciplines" data-title="Dyscypliny sportowe na profilu Weszło (%)">📥 PNG</button>
+              </div>
+            </div>
+            <div class="canvas-wrap"><canvas id="canvas-disciplines"></canvas></div>
+            <div class="engage-bar" id="engage-chart_disciplines"></div>
+          </div>
+
+          <div class="card chart-card" data-chart-id="chart_ekstraklasa_share">
+            <div class="card-head">
+              <h3>Piłka nożna: Ekstraklasa vs inne ligi (%)</h3>
+              <div class="chart-actions">
+                <select class="chart-type-select" data-chart="leagues">
+                  <option value="doughnut">Pierścieniowy</option>
+                  <option value="pie">Kołowy</option>
+                  <option value="bar">Słupkowy</option>
+                  <option value="hbar">Poziomy</option>
+                </select>
+                <button class="btn btn-sm btn-secondary download-png-btn" data-chart="leagues" data-title="Udział Ekstraklasy w piłce nożnej Weszło (%)">📥 PNG</button>
+              </div>
+            </div>
+            <div class="canvas-wrap"><canvas id="canvas-leagues"></canvas></div>
+            <div class="engage-bar" id="engage-chart_ekstraklasa_share"></div>
+          </div>
+
+          <div class="card chart-card" data-chart-id="chart_clubs">
+            <div class="card-head">
+              <h3>Kluby Ekstraklasy (% wzmianek)</h3>
+              <div class="chart-actions">
+                <select class="chart-type-select" data-chart="clubs">
+                  <option value="pie">Kołowy</option>
+                  <option value="doughnut">Pierścieniowy</option>
+                  <option value="bar">Słupkowy</option>
+                  <option value="hbar">Poziomy</option>
+                </select>
+                <button class="btn btn-sm btn-secondary download-png-btn" data-chart="clubs" data-title="Udział poszczególnych klubów Ekstraklasy (%)">📥 PNG</button>
+              </div>
+            </div>
+            <div class="canvas-wrap"><canvas id="canvas-clubs"></canvas></div>
+            <div class="engage-bar" id="engage-chart_clubs"></div>
+          </div>
+
+          <div class="card chart-card" data-chart-id="chart_club_sentiment">
+            <div class="card-head">
+              <h3>Stosunek Weszło do klubu</h3>
+              <div class="chart-actions">
+                <select id="sentiment-club-filter">
+                  <option value="__ALL__">Wszystkie kluby (porównanie)</option>
+                </select>
+                <select class="chart-type-select" data-chart="sentiment">
+                  <option value="bar">Słupkowy</option>
+                  <option value="hbar">Poziomy</option>
+                  <option value="pie">Kołowy</option>
+                  <option value="doughnut">Pierścieniowy</option>
+                </select>
+                <button class="btn btn-sm btn-secondary download-png-btn" data-chart="sentiment" data-title="Stosunek redakcji Weszło do klubów">📥 PNG</button>
+              </div>
+            </div>
+            <div class="canvas-wrap"><canvas id="canvas-sentiment"></canvas></div>
+            <div class="engage-bar" id="engage-chart_club_sentiment"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ZAKŁADKA 2: BAZA POSTÓW -->
+      <section id="tab-posts" class="tab-panel hidden">
+        <div class="card filters-bar">
+          <input type="search" id="search-input" placeholder="Szukaj w treści postów, nagłówkach lub uzasadnieniu AI..." />
+          <select id="filter-discipline"><option value="all">Wszystkie dyscypliny</option></select>
+          <select id="filter-league"><option value="all">Wszystkie ligi</option></select>
+          <select id="filter-club"><option value="all">Wszystkie kluby</option></select>
+          <select id="filter-sentiment">
+            <option value="all">Każdy sentyment</option>
+            <option value="pozytywny">Pozytywny</option>
+            <option value="suchy_fakt">Suchy fakt</option>
+            <option value="negatywny">Negatywny</option>
+          </select>
+          <select id="sort-posts">
+            <option value="date_desc">Najnowsze (data)</option>
+            <option value="date_asc">Najstarsze (data)</option>
+            <option value="site_likes_desc">Najwięcej lajków (strona)</option>
+            <option value="fb_reactions_desc">Najwięcej reakcji (FB)</option>
+          </select>
+        </div>
+
+        <div id="posts-summary" class="muted" style="margin-bottom:12px;"></div>
+        <div id="posts-list" class="posts-list"></div>
+        <div id="pagination-bar" class="pagination-bar"></div>
+      </section>
+
+      <!-- ZAKŁADKA 3: EKSTRAKLASA (TABELA + MECZE + WPISY WESZŁO) -->
+      <section id="tab-ekstraklasa" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <h2>Tabela PKO BP Ekstraklasy + Analiza Weszło</h2>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="ekstraklasa-table">
+              <thead>
+                <tr>
+                  <th>Poz</th><th>Klub</th><th>M</th><th>Pkt</th><th>Z</th><th>R</th><th>P</th><th>Bramki</th>
+                  <th>Wzmianki Weszło</th><th>Sentyment (Poz / Fakt / Neg)</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <div class="engage-bar" id="engage-table_ekstraklasa"></div>
+        </div>
+
+        <div class="card" style="margin-top:20px;">
+          <div class="card-head">
+            <h2>Terminarz, Wyniki i Powiązane Posty Weszło</h2>
+            <div class="chart-actions">
+              <select id="match-round-filter">
+                <option value="with_posts">Mecze z wpisami Weszło</option>
+                <option value="all">Wszystkie kolejki</option>
+              </select>
+            </div>
+          </div>
+          <div id="matches-list" class="matches-list"></div>
+        </div>
+      </section>
+
+      <!-- ZAKŁADKA 4: PANEL ADMINA -->
+      <section id="tab-admin" class="tab-panel hidden">
+        <div class="kpi-grid" id="admin-ai-kpis"></div>
+
+        <div class="admin-grid">
+          <div class="card">
+            <div class="card-head">
+              <h3>Zarządzanie Użytkownikami</h3>
+              <button class="btn btn-sm btn-primary" id="open-add-user-btn">+ Dodaj użytkownika</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="admin-users-table">
+                <thead><tr><th>Nazwa / Email</th><th>Rola</th><th>Status</th><th>Akcje</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Aktywne i Archiwalne Sesje</h3>
+              <button class="btn btn-sm btn-secondary" id="refresh-sessions-btn">🔄 Odśwież</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="admin-sessions-table">
+                <thead><tr><th>Użytkownik</th><th>Urządzenie</th><th>Ostatnia aktywność</th><th>Status</th><th>Akcja</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="admin-grid" style="margin-top:20px;">
+          <div class="card">
+            <div class="card-head"><h3>Kategorie i Tagi AI</h3></div>
+            <form id="add-category-form" class="inline-form">
+              <select id="new-cat-type">
+                <option value="discipline">Dyscyplina</option>
+                <option value="league">Liga</option>
+                <option value="club">Klub</option>
+              </select>
+              <input type="text" id="new-cat-name" placeholder="Nazwa nowej kategorii..." required />
+              <button type="submit" class="btn btn-sm btn-primary">Dodaj</button>
+            </form>
+            <div id="admin-categories-list" class="tags-cloud"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Logi Sprawności Modelu AI</h3>
+              <button class="btn btn-sm btn-secondary" id="refresh-logs-btn">🔄 Odśwież</button>
+            </div>
+            <div class="table-wrap" style="max-height:360px; overflow:auto;">
+              <table class="data-table" id="admin-ai-logs-table">
+                <thead><tr><th>Czas</th><th>Model</th><th>Status</th><th>Czas (ms)</th><th>Tokeny</th><th>Szczegóły</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL EDYCJI TAGÓW AI (ADMIN) -->
+  <div id="edit-tags-modal" class="modal hidden">
+    <div class="modal-box">
+      <h3>Edycja przyporządkowania AI</h3>
+      <form id="edit-tags-form">
+        <input type="hidden" id="edit-post-id" />
+        <label>Dyscyplina sportu
+          <select id="edit-discipline"></select>
+        </label>
+        <label>Lub wpisz nową dyscyplinę (doda się do bazy):
+          <input type="text" id="edit-new-discipline" placeholder="opcjonalnie..." />
+        </label>
+        <label>Liga / Rozgrywki
+          <select id="edit-league"></select>
+        </label>
+        <label>Klub Ekstraklasy
+          <select id="edit-club"></select>
+        </label>
+        <label>Powiązany mecz
+          <select id="edit-match"></select>
+        </label>
+        <label>Ocena wydźwięku (Sentyment)
+          <select id="edit-sentiment">
+            <option value="suchy_fakt">Suchy fakt</option>
+            <option value="pozytywny">Pozytywny</option>
+            <option value="negatywny">Negatywny</option>
+          </select>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" onclick="closeModal('edit-tags-modal')">Anuluj</button>
+          <button type="submit" class="btn btn-primary">Zapisz zmiany</button>
+        </div>
+      </form>
     </div>
-  </main>
+  </div>
+
+  <!-- MODAL DODAWANIA/EDYCJI UŻYTKOWNIKA (ADMIN) -->
+  <div id="user-modal" class="modal hidden">
+    <div class="modal-box">
+      <h3 id="user-modal-title">Dodaj użytkownika</h3>
+      <form id="user-modal-form">
+        <input type="hidden" id="um-user-id" />
+        <label>E-mail <input type="email" id="um-email" required /></label>
+        <label>Nazwa wyświetlana <input type="text" id="um-name" required /></label>
+        <label>Hasło <input type="password" id="um-password" placeholder="min. 6 znaków (puste = bez zmian przy edycji)" /></label>
+        <label>Rola
+          <select id="um-role">
+            <option value="user">Zwykły użytkownik</option>
+            <option value="admin">Administrator</option>
+          </select>
+        </label>
+        <label id="um-active-wrap" class="checkbox-row">
+          <input type="checkbox" id="um-active" checked /> Konto aktywne
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" onclick="closeModal('user-modal')">Anuluj</button>
+          <button type="submit" class="btn btn-primary">Zapisz</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>
