@@ -1,6 +1,8 @@
 const SUPABASE_URL = "https://ikuiaqrblmhxerqvefdm.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlrdWlhcXJibG1oeGVycXZlZmRtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5MTEyODAsImV4cCI6MjExMjQ4NzI4MH0.Hs-gegDr4920GPZlNkYF_cvjLZUVqLH7hCnx7Sx8A_M";
 
+const WESZLO_AVATAR_URL = "https://yt3.googleusercontent.com/gQkgdp7bCaWy4ixffgCslv6CTGKqTdI4MEwDK_Y2ykptdZAU80c407CeLVtlK5zhvM1uWLAgkw=s900-c-k-c0x00ffffff-no-rj";
+
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const state = {
@@ -14,6 +16,8 @@ const state = {
   likes: [],
   comments: [],
   profilesList: [],
+  sessionsList: [],
+  aiLogsList: [],
   charts: {},
   perPage: 12,
   tableSort: { col: "position", asc: true },
@@ -44,6 +48,14 @@ function sentimentLabel(s) {
   return "Suchy fakt";
 }
 
+function domSafeKey(str) {
+  return String(str).replace(/[^a-zA-Z0-9_-]/g, "_");
+}
+
+function avatarHtml() {
+  return `<div class="social-avatar"><img class="social-avatar-img" src="${WESZLO_AVATAR_URL}" alt="Weszło" onerror="this.remove(); this.parentElement.textContent='W!';" /></div>`;
+}
+
 function showToast(msg) {
   const t = document.getElementById("toast-msg");
   t.textContent = msg;
@@ -52,11 +64,9 @@ function showToast(msg) {
   window.__toastTimer = setTimeout(() => t.classList.add("hidden"), 2500);
 }
 
-function sharePostUrl(postId) {
-  const base = window.location.href.split("#")[0];
-  const url = `${base}#/post/${encodeURIComponent(postId)}`;
+function copyText(url, msg = "🔗 Skopiowano link do schowka!") {
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(url).then(() => showToast("🔗 Skopiowano link do posta!"));
+    navigator.clipboard.writeText(url).then(() => showToast(msg));
   } else {
     const ta = document.createElement("textarea");
     ta.value = url;
@@ -64,16 +74,35 @@ function sharePostUrl(postId) {
     ta.select();
     document.execCommand("copy");
     ta.remove();
-    showToast("🔗 Skopiowano link do posta!");
+    showToast(msg);
   }
 }
-window.sharePostUrl = sharePostUrl;
 
-// ============ ROUTING URL (#/...) I HISTORIA PRZEGLĄDARKI ============
+function sharePostUrl(postId) {
+  const base = window.location.href.split("#")[0];
+  copyText(`${base}#/post/${encodeURIComponent(postId)}`, "🔗 Skopiowano link do posta!");
+}
+
+function shareChartUrl(chartKey, club = "") {
+  const base = window.location.href.split("#")[0];
+  const suffix = club && club !== "__ALL__" ? `?club=${encodeURIComponent(club)}` : "";
+  copyText(`${base}#/wykres/${encodeURIComponent(chartKey)}${suffix}`, "🔗 Skopiowano link do wykresu!");
+}
+
+function setLoadingProgress(pct, txt) {
+  const bar = document.getElementById("loading-progress-bar");
+  const pctEl = document.getElementById("loading-percent");
+  const txtEl = document.getElementById("loading-status-text");
+  if (bar) bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+  if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+  if (txtEl) txtEl.textContent = txt;
+}
+
+// ============ ROUTING URL (#/...) ============
 function parseHash() {
   let raw = window.location.hash || "#/wykresy";
   if (!raw.startsWith("#/")) raw = "#/wykresy";
-  const withoutHash = raw.slice(1); // np. /posty?page=2&modal=...
+  const withoutHash = raw.slice(1);
   const qIdx = withoutHash.indexOf("?");
   const path = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
   const query = new URLSearchParams(qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "");
@@ -91,11 +120,8 @@ function navigate(path, paramsObj = {}) {
     if (v !== null && v !== undefined && v !== "") q.set(k, String(v));
   });
   const target = buildHash(path, q);
-  if (window.location.hash !== target) {
-    window.location.hash = target;
-  } else {
-    applyRouteFromHash();
-  }
+  if (window.location.hash !== target) window.location.hash = target;
+  else applyRouteFromHash();
 }
 window.navigate = navigate;
 
@@ -125,9 +151,8 @@ function hideAllModals() {
 function applyRouteFromHash() {
   const { path, query } = parseHash();
   const isAdmin = state.profile?.role === "admin";
-  const baseKey = `${path}?page=${query.get("page") || "1"}&view=${query.get("view") || ""}`;
+  const baseKey = `${path}?page=${query.get("page") || "1"}&view=${query.get("view") || ""}&club=${query.get("club") || ""}`;
 
-  // Twarda ochrona widoku jeśli zmieniliśmy stronę główną
   if (state.lastBaseViewKey !== baseKey) {
     state.lastBaseViewKey = baseKey;
     document.querySelectorAll(".view-panel").forEach((v) => v.classList.add("hidden"));
@@ -137,6 +162,11 @@ function applyRouteFromHash() {
       document.getElementById("view-wykresy").classList.remove("hidden");
       document.querySelector('.tab-btn[data-route="/wykresy"]').classList.add("active");
       renderDashboard();
+    } else if (path.startsWith("/wykres/")) {
+      document.getElementById("view-wykres").classList.remove("hidden");
+      document.querySelector('.tab-btn[data-route="/wykresy"]').classList.add("active");
+      const chartKey = decodeURIComponent(path.slice("/wykres/".length));
+      renderSingleChartPage(chartKey, query.get("club") || "__ALL__");
     } else if (path === "/posty") {
       document.getElementById("view-posty").classList.remove("hidden");
       document.querySelector('.tab-btn[data-route="/posty"]').classList.add("active");
@@ -150,22 +180,19 @@ function applyRouteFromHash() {
       document.getElementById("view-klub").classList.remove("hidden");
       document.querySelector('.tab-btn[data-route="/ekstraklasa"]').classList.add("active");
       const clubName = decodeURIComponent(path.slice("/klub/".length));
-      const subView = query.get("view") || "recent";
-      renderClubProfile(clubName, subView);
+      renderClubProfile(clubName, query.get("view") || "recent");
     } else if (path.startsWith("/post/")) {
       document.getElementById("view-post").classList.remove("hidden");
       document.querySelector('.tab-btn[data-route="/posty"]').classList.add("active");
-      const postId = decodeURIComponent(path.slice("/post/".length));
-      renderSinglePostPage(postId);
-    } else if (path === "/admin") {
+      renderSinglePostPage(decodeURIComponent(path.slice("/post/".length)));
+    } else if (path === "/admin" || path.startsWith("/admin/")) {
       document.getElementById("view-admin").classList.remove("hidden");
       if (isAdmin) {
         document.getElementById("admin-tab-btn").classList.add("active");
         document.getElementById("admin-access-denied").classList.add("hidden");
         document.getElementById("admin-panel-inner").classList.remove("hidden");
-        loadAdminData();
+        renderAdminRoute(path);
       } else {
-        // Pancerna blokada przed dostępem przez skopiowany link
         document.getElementById("admin-access-denied").classList.remove("hidden");
         document.getElementById("admin-panel-inner").classList.add("hidden");
       }
@@ -175,7 +202,6 @@ function applyRouteFromHash() {
     }
   }
 
-  // Obsługa modali z URL (działa przycisk Cofnij!)
   const modalParam = query.get("modal");
   hideAllModals();
   if (!modalParam) return;
@@ -186,21 +212,11 @@ function applyRouteFromHash() {
     const tId = decodeURIComponent(parts.slice(2).join(":"));
     openCommentsModalUI(tType, tId);
   } else if (modalParam.startsWith("editTags:")) {
-    if (!isAdmin) {
-      alert("⛔ Brak uprawnień administratora.");
-      closeModalRoute();
-      return;
-    }
-    const postId = decodeURIComponent(modalParam.slice("editTags:".length));
-    openEditTagsUI(postId);
+    if (!isAdmin) { alert("⛔ Brak uprawnień administratora."); closeModalRoute(); return; }
+    openEditTagsUI(decodeURIComponent(modalParam.slice("editTags:".length)));
   } else if (modalParam.startsWith("user:")) {
-    if (!isAdmin) {
-      alert("⛔ Brak uprawnień administratora.");
-      closeModalRoute();
-      return;
-    }
-    const uid = decodeURIComponent(modalParam.slice("user:".length));
-    openUserModalUI(uid);
+    if (!isAdmin) { alert("⛔ Brak uprawnień administratora."); closeModalRoute(); return; }
+    openUserModalUI(decodeURIComponent(modalParam.slice("user:".length)));
   }
 }
 
@@ -279,41 +295,49 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   const email = document.getElementById("login-email").value.trim();
   const password = document.getElementById("login-password").value;
   const { error } = await sb.auth.signInWithPassword({ email, password });
-  if (error) {
-    errEl.textContent = "Nieprawidłowy e-mail lub hasło.";
-    return;
-  }
+  if (error) { errEl.textContent = "Nieprawidłowy e-mail lub hasło."; return; }
   sessionStorage.removeItem("weszlo_sid");
   state.sessionRowId = null;
-  // Celowo NIE nadpisujemy window.location.hash — po zalogowaniu przeniesie dokładnie pod skopiowany link!
   await initAuth();
 });
 
 document.getElementById("logout-btn").addEventListener("click", logoutUser);
 
-// ============ ŁADOWANIE WSZYSTKICH DANYCH BEZ LIMITU 1000 ============
-async function fetchAllPosts(onProgress) {
+// ============ RÓWNOLEGŁE ŁADOWANIE DANYCH Z ANIMACJĄ POSTĘPU ============
+async function fetchAllPostsParallel() {
   const cols = "post_id,url,published_at,post_type,message,external_url,external_title,media_urls,ai_analyzed,ai_analyzed_at,ai_model,sport_discipline,football_league,ekstraklasa_club,ekstraklasa_clubs,matched_match_id,sentiment,ai_reasoning,admin_override,site_likes_count";
-  const all = [];
-  const step = 1000;
-  let from = 0;
+  setLoadingProgress(12, "Sprawdzanie liczby wpisów w bazie...");
+  const { count, error: cntErr } = await sb.from("posts").select("post_id", { count: "exact", head: true });
+  if (cntErr) throw cntErr;
 
-  while (true) {
-    const { data, error } = await sb
+  const total = count || 0;
+  if (total === 0) return [];
+
+  const step = 1000;
+  const pages = Math.ceil(total / step);
+  let loaded = 0;
+
+  const promises = Array.from({ length: pages }, (_, i) => {
+    const from = i * step;
+    const to = from + step - 1;
+    return sb
       .from("posts")
       .select(cols)
       .order("published_at", { ascending: false, nullsFirst: false })
       .order("post_id", { ascending: false })
-      .range(from, from + step - 1);
+      .range(from, to)
+      .then((res) => {
+        if (res.error) throw res.error;
+        const rows = res.data || [];
+        loaded += rows.length;
+        const pct = 15 + Math.round((loaded / Math.max(1, total)) * 60);
+        setLoadingProgress(pct, `Pobrano ${loaded} z ${total} wpisów Weszło...`);
+        return rows;
+      });
+  });
 
-    if (error) throw error;
-    if (!data || data.length === 0) break;
-    all.push(...data);
-    if (onProgress) onProgress(all.length);
-    if (data.length < step) break;
-    from += step;
-  }
-  return all;
+  const chunks = await Promise.all(promises);
+  return chunks.flat();
 }
 
 async function fetchAllRows(table, orderCol = "id", ascending = true) {
@@ -334,9 +358,15 @@ async function fetchAllRows(table, orderCol = "id", ascending = true) {
 }
 
 async function loadAllData() {
+  const overlay = document.getElementById("loading-overlay");
+  const mainEl = document.getElementById("main-content");
+  overlay.classList.remove("hidden");
+  mainEl.classList.add("hidden");
+  setLoadingProgress(5, "Inicjalizacja połączenia z Supabase...");
+
   try {
     const [posts, catRes, teamsRes, matches, likes, comments] = await Promise.all([
-      fetchAllPosts(),
+      fetchAllPostsParallel(),
       sb.from("categories").select("*").order("name"),
       sb.from("ekstraklasa_teams").select("*").order("position"),
       fetchAllRows("ekstraklasa_matches", "match_date", true),
@@ -347,6 +377,7 @@ async function loadAllData() {
     if (catRes.error) throw catRes.error;
     if (teamsRes.error) throw teamsRes.error;
 
+    setLoadingProgress(90, "Przygotowywanie wykresów i tabeli Ekstraklasy...");
     state.posts = posts;
     state.categories = catRes.data || [];
     state.teams = teamsRes.data || [];
@@ -355,16 +386,27 @@ async function loadAllData() {
     state.comments = comments;
 
     populateFilterDropdowns();
+    setLoadingProgress(100, "Gotowe!");
+    overlay.classList.add("hidden");
+    mainEl.classList.remove("hidden");
+
     state.lastBaseViewKey = null;
     if (!window.location.hash) window.location.hash = "#/wykresy";
     applyRouteFromHash();
   } catch (err) {
     console.error("Błąd ładowania danych:", err);
-    showToast("Błąd ładowania bazy: " + (err.message || String(err)));
+    setLoadingProgress(100, "Błąd ładowania: " + (err.message || String(err)));
   }
 }
 
-// ============ WYKRESY + EKSPORT PNG ============
+// ============ WYKRESY (Z POPRAWKĄ PODPISÓW NA TELEFONACH + OSOBNE STRONY) ============
+const CHART_META = {
+  disciplines: { title: "Dyscypliny sportowe na profilu Weszło (%)", targetId: "chart_disciplines", defaultMode: "pie" },
+  leagues: { title: "Piłka nożna: Ekstraklasa vs inne ligi (%)", targetId: "chart_ekstraklasa_share", defaultMode: "doughnut" },
+  clubs: { title: "Kluby Ekstraklasy (% wzmianek)", targetId: "chart_clubs", defaultMode: "pie" },
+  sentiment: { title: "Stosunek Weszło do klubów", targetId: "chart_club_sentiment", defaultMode: "bar" },
+};
+
 function renderDashboard() {
   const analyzed = state.posts.filter((p) => p.ai_analyzed);
   const football = analyzed.filter((p) => p.sport_discipline === "Piłka nożna");
@@ -380,23 +422,29 @@ function renderDashboard() {
     <div class="kpi-box"><div class="kpi-label">Pozytywne / Negatywne</div><div class="kpi-val">${posCount} / ${negCount}</div></div>
   `;
 
-  const clubSel = document.getElementById("sentiment-club-filter");
-  const prevClub = clubSel.value;
-  const clubs = [...new Set([...state.teams.map((t) => t.team_name), ...ekstra.map((p) => p.ekstraklasa_club).filter(Boolean)])].sort();
-  clubSel.innerHTML = `<option value="__ALL__">Wszystkie kluby (porównanie)</option>` + clubs.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
-  if ([...clubSel.options].some((o) => o.value === prevClub)) clubSel.value = prevClub;
+  populateSentimentClubSelect("sentiment-club-filter");
 
   drawChart("disciplines");
   drawChart("leagues");
   drawChart("clubs");
   drawChart("sentiment");
 
-  ["chart_disciplines", "chart_ekstraklasa_share", "chart_clubs", "chart_club_sentiment"].forEach((cid) => {
-    renderModalTriggerBar(`engage-${cid}`, "chart", cid);
+  Object.values(CHART_META).forEach((m) => {
+    renderModalTriggerBar(`engage-${m.targetId}`, "chart", m.targetId);
   });
 }
 
-function getChartData(key) {
+function populateSentimentClubSelect(selectId, selectedVal = null) {
+  const clubSel = document.getElementById(selectId);
+  if (!clubSel) return;
+  const prevClub = selectedVal !== null ? selectedVal : clubSel.value;
+  const ekstra = state.posts.filter((p) => p.football_league === "Ekstraklasa");
+  const clubs = [...new Set([...state.teams.map((t) => t.team_name), ...ekstra.map((p) => p.ekstraklasa_club).filter(Boolean)])].sort();
+  clubSel.innerHTML = `<option value="__ALL__">Wszystkie kluby (porównanie)</option>` + clubs.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join("");
+  if ([...clubSel.options].some((o) => o.value === prevClub)) clubSel.value = prevClub;
+}
+
+function getChartData(key, selectedClub = "__ALL__") {
   const analyzed = state.posts.filter((p) => p.ai_analyzed);
 
   if (key === "disciplines") {
@@ -404,6 +452,7 @@ function getChartData(key) {
     analyzed.forEach((p) => { const k = p.sport_discipline || "Nieokreślona"; counts[k] = (counts[k] || 0) + 1; });
     const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
     return {
+      rows: entries.map(([k, v]) => ({ label: k, count: v, pct: analyzed.length ? ((v / analyzed.length) * 100).toFixed(1) : "0" })),
       labels: entries.map(([k, v]) => `${k} (${analyzed.length ? Math.round((v / analyzed.length) * 100) : 0}%)`),
       datasets: [{ label: "Liczba postów", data: entries.map((e) => e[1]), backgroundColor: PALETTE }],
     };
@@ -415,6 +464,7 @@ function getChartData(key) {
     fb.forEach((p) => { const k = p.football_league || "Inne"; counts[k] = (counts[k] || 0) + 1; });
     const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
     return {
+      rows: entries.map(([k, v]) => ({ label: k, count: v, pct: fb.length ? ((v / fb.length) * 100).toFixed(1) : "0" })),
       labels: entries.map(([k, v]) => `${k} (${fb.length ? Math.round((v / fb.length) * 100) : 0}%)`),
       datasets: [{ label: "Posty piłkarskie", data: entries.map((e) => e[1]), backgroundColor: PALETTE }],
     };
@@ -426,20 +476,27 @@ function getChartData(key) {
     ek.forEach((p) => { counts[p.ekstraklasa_club] = (counts[p.ekstraklasa_club] || 0) + 1; });
     const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
     return {
+      rows: entries.map(([k, v]) => ({ label: k, count: v, pct: ek.length ? ((v / ek.length) * 100).toFixed(1) : "0" })),
       labels: entries.map(([k, v]) => `${k} (${ek.length ? Math.round((v / ek.length) * 100) : 0}%)`),
       datasets: [{ label: "Wzmianki", data: entries.map((e) => e[1]), backgroundColor: PALETTE }],
     };
   }
 
   if (key === "sentiment") {
-    const selectedClub = document.getElementById("sentiment-club-filter").value;
     const ek = analyzed.filter((p) => p.football_league === "Ekstraklasa");
-
     if (selectedClub !== "__ALL__") {
       const sub = ek.filter((p) => p.ekstraklasa_club === selectedClub || (p.ekstraklasa_clubs || []).includes(selectedClub));
+      const pos = sub.filter((p) => p.sentiment === "pozytywny").length;
+      const neu = sub.filter((p) => p.sentiment === "suchy_fakt").length;
+      const neg = sub.filter((p) => p.sentiment === "negatywny").length;
       return {
+        rows: [
+          { label: "Pozytywny", count: pos, pct: sub.length ? ((pos / sub.length) * 100).toFixed(1) : "0" },
+          { label: "Suchy fakt", count: neu, pct: sub.length ? ((neu / sub.length) * 100).toFixed(1) : "0" },
+          { label: "Negatywny", count: neg, pct: sub.length ? ((neg / sub.length) * 100).toFixed(1) : "0" },
+        ],
         labels: ["Pozytywny", "Suchy fakt", "Negatywny"],
-        datasets: [{ label: selectedClub, data: [sub.filter((p) => p.sentiment === "pozytywny").length, sub.filter((p) => p.sentiment === "suchy_fakt").length, sub.filter((p) => p.sentiment === "negatywny").length], backgroundColor: ["#10b981", "#3b82f6", "#ef4444"] }],
+        datasets: [{ label: selectedClub, data: [pos, neu, neg], backgroundColor: ["#10b981", "#3b82f6", "#ef4444"] }],
       };
     }
 
@@ -454,6 +511,10 @@ function getChartData(key) {
     });
     const labels = Object.keys(byClub).sort();
     return {
+      rows: labels.map((c) => {
+        const tot = byClub[c].pos + byClub[c].neu + byClub[c].neg;
+        return { label: c, count: `+${byClub[c].pos} / ${byClub[c].neu} / -${byClub[c].neg}`, pct: `${tot} postów` };
+      }),
       labels,
       datasets: [
         { label: "Pozytywny", data: labels.map((c) => byClub[c].pos), backgroundColor: "#10b981" },
@@ -464,33 +525,58 @@ function getChartData(key) {
   }
 }
 
-function renderChartToCanvas(canvasId, chartKey, mode, data) {
+function renderChartToCanvas(canvasId, mode, data) {
   const chartType = mode === "hbar" ? "bar" : mode;
   const isHorizontal = mode === "hbar";
   const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
   if (state.charts[canvasId]) state.charts[canvasId].destroy();
+
   const isPie = chartType === "pie" || chartType === "doughnut";
+  const isMobile = window.innerWidth < 640;
+
+  const xScale = isHorizontal
+    ? { stacked: data.datasets.length > 1, ticks: { color: "#94a3b8", precision: 0, font: { size: isMobile ? 10 : 11 } }, grid: { color: "#1e2430" } }
+    : {
+        stacked: data.datasets.length > 1,
+        ticks: {
+          color: "#cbd5e1",
+          autoSkip: false, // KLUCZOWE: Wymusza wyświetlenie KAŻDEGO podpisu słupka także na telefonie!
+          maxRotation: 75,
+          minRotation: isMobile ? 55 : 25,
+          font: { size: isMobile ? 9 : 11 },
+        },
+        grid: { color: "#1e2430" },
+      };
+
+  const yScale = isHorizontal
+    ? {
+        stacked: data.datasets.length > 1,
+        ticks: { color: "#cbd5e1", autoSkip: false, font: { size: isMobile ? 10 : 11 } },
+        grid: { color: "#1e2430" },
+      }
+    : { stacked: data.datasets.length > 1, ticks: { color: "#94a3b8", precision: 0, font: { size: isMobile ? 10 : 11 } }, grid: { color: "#1e2430" } };
 
   state.charts[canvasId] = new Chart(canvas, {
     type: chartType,
-    data,
+    data: { labels: data.labels, datasets: data.datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       indexAxis: isHorizontal ? "y" : "x",
-      plugins: { legend: { display: isPie || data.datasets.length > 1, labels: { color: "#cbd5e1", font: { size: 11 } } } },
-      scales: isPie ? {} : {
-        x: { stacked: data.datasets.length > 1, ticks: { color: "#94a3b8" }, grid: { color: "#1e2430" } },
-        y: { stacked: data.datasets.length > 1, ticks: { color: "#94a3b8", precision: 0 }, grid: { color: "#1e2430" } },
+      plugins: {
+        legend: { display: isPie || data.datasets.length > 1, labels: { color: "#cbd5e1", font: { size: isMobile ? 10 : 11 }, boxWidth: 12 } },
       },
+      scales: isPie ? {} : { x: xScale, y: yScale },
     },
   });
 }
 
 function drawChart(key) {
   const selectEl = document.querySelector(`.chart-type-select[data-chart="${key}"]`);
-  const mode = selectEl ? selectEl.value : "pie";
-  renderChartToCanvas(`canvas-${key}`, key, mode, getChartData(key));
+  const mode = selectEl ? selectEl.value : CHART_META[key].defaultMode;
+  const club = key === "sentiment" ? (document.getElementById("sentiment-club-filter")?.value || "__ALL__") : "__ALL__";
+  renderChartToCanvas(`canvas-${key}`, mode, getChartData(key, club));
 }
 
 function exportCanvasPng(canvasId, title, filename) {
@@ -513,6 +599,7 @@ function exportCanvasPng(canvasId, title, filename) {
   a.href = out.toDataURL("image/png");
   a.click();
 }
+window.exportCanvasPng = exportCanvasPng;
 
 document.querySelectorAll(".chart-type-select").forEach((sel) => sel.addEventListener("change", () => drawChart(sel.dataset.chart)));
 document.getElementById("sentiment-club-filter").addEventListener("change", () => drawChart("sentiment"));
@@ -528,7 +615,96 @@ document.querySelectorAll(".download-png-btn").forEach((btn) => {
   });
 });
 
-// ============ BAZA POSTÓW (SOCIAL MEDIA 2 KOLUMNY + MODAL KOMENTARZY + UDOSTĘPNIJ) ============
+// ============ OSOBNA STRONA WYKRESU (#/wykres/{key}) ============
+function renderSingleChartPage(chartKey, clubParam = "__ALL__") {
+  const meta = CHART_META[chartKey];
+  const container = document.getElementById("single-chart-content");
+  if (!meta) {
+    container.innerHTML = `<div class="card"><h2>Nieznany wykres</h2><button class="btn btn-primary" onclick="navigate('/wykresy')">Wróć</button></div>`;
+    return;
+  }
+
+  const likesCount = state.likes.filter((l) => l.target_type === "chart" && l.target_id === meta.targetId).length;
+  const myLike = state.likes.find((l) => l.target_type === "chart" && l.target_id === meta.targetId && l.user_id === state.user.id);
+
+  container.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+      <button class="btn btn-sm btn-secondary" onclick="navigate('/wykresy')">← Wróć do wszystkich wykresów</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-sm btn-secondary" data-action="share-chart" data-chart-key="${esc(chartKey)}" id="single-chart-share-btn">🔗 Udostępnij link</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 id="single-chart-heading">${esc(meta.title)}</h2>
+        <div class="chart-actions">
+          ${chartKey === "sentiment" ? `<select id="single-sentiment-club"></select>` : ""}
+          <select id="single-chart-mode">
+            <option value="pie" ${meta.defaultMode === "pie" ? "selected" : ""}>Kołowy</option>
+            <option value="doughnut" ${meta.defaultMode === "doughnut" ? "selected" : ""}>Pierścieniowy</option>
+            <option value="bar" ${meta.defaultMode === "bar" ? "selected" : ""}>Słupkowy</option>
+            <option value="hbar" ${meta.defaultMode === "hbar" ? "selected" : ""}>Poziomy</option>
+          </select>
+          <button class="btn btn-sm btn-secondary" id="single-chart-png">📥 PNG</button>
+        </div>
+      </div>
+
+      <div class="canvas-wrap-lg"><canvas id="single-chart-canvas"></canvas></div>
+
+      <div class="table-wrap" style="margin-top:18px;">
+        <table class="data-table">
+          <thead><tr><th>Kategoria</th><th>Liczba / Bilans</th><th>Udział / Suma</th></tr></thead>
+          <tbody id="single-chart-table-body"></tbody>
+        </table>
+      </div>
+
+      <div class="engage-bar" style="border-top:1px solid var(--border);margin-top:18px;padding-top:14px;">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+          <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" data-action="like" data-target-type="chart" data-target-id="${esc(meta.targetId)}">❤️ Polub wykres (${likesCount})</button>
+          <span class="muted">Komentarze do wykresu</span>
+        </div>
+        <div id="single-chart-comments"></div>
+      </div>
+    </div>
+  `;
+
+  if (chartKey === "sentiment") {
+    populateSentimentClubSelect("single-sentiment-club", clubParam);
+  }
+
+  const refreshSingleChart = () => {
+    const mode = document.getElementById("single-chart-mode").value;
+    const club = chartKey === "sentiment" ? (document.getElementById("single-sentiment-club")?.value || "__ALL__") : "__ALL__";
+    const chartData = getChartData(chartKey, club);
+    renderChartToCanvas("single-chart-canvas", mode, chartData);
+
+    const shareBtn = document.getElementById("single-chart-share-btn");
+    if (shareBtn) shareBtn.dataset.club = club;
+
+    document.getElementById("single-chart-table-body").innerHTML = chartData.rows.map((r) => `
+      <tr><td><strong>${esc(r.label)}</strong></td><td>${esc(r.count)}</td><td class="muted">${esc(r.pct)}${typeof r.pct === "string" && !r.pct.includes("post") ? "%" : ""}</td></tr>
+    `).join("");
+  };
+
+  document.getElementById("single-chart-mode").addEventListener("change", refreshSingleChart);
+  if (chartKey === "sentiment") {
+    document.getElementById("single-sentiment-club").addEventListener("change", (e) => {
+      updateHashQuery({ club: e.target.value === "__ALL__" ? null : e.target.value });
+      refreshSingleChart();
+    });
+  }
+  document.getElementById("single-chart-png").addEventListener("click", () => {
+    const club = chartKey === "sentiment" ? (document.getElementById("single-sentiment-club")?.value || "__ALL__") : "__ALL__";
+    const t = club !== "__ALL__" ? `Stosunek Weszło do: ${club}` : meta.title;
+    exportCanvasPng("single-chart-canvas", t, `weszlo-${chartKey}.png`);
+  });
+
+  refreshSingleChart();
+  renderCommentsTreeInto("single-chart-comments", "chart", meta.targetId);
+}
+
+// ============ BAZA POSTÓW ============
 function populateFilterDropdowns() {
   const discs = [...new Set(state.posts.map((p) => p.sport_discipline).filter(Boolean))].sort();
   const leagues = [...new Set(state.posts.map((p) => p.football_league).filter(Boolean))].sort();
@@ -557,7 +733,7 @@ function buildSocialCardHtml(p, isAdmin) {
       <div>
         <div class="social-card-head">
           <div class="social-author social-clickable" onclick="navigate('/post/${encodeURIComponent(p.post_id)}')">
-            <div class="social-avatar">W!</div>
+            ${avatarHtml()}
             <div>
               <div class="social-name">Weszło</div>
               <div class="social-date">${fmtDate(p.published_at)}</div>
@@ -587,9 +763,9 @@ function buildSocialCardHtml(p, isAdmin) {
 
       <div class="social-actions-bar">
         <div class="social-actions-left">
-          <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" id="like-btn-post-${esc(p.post_id)}" onclick="toggleLike('post','${esc(p.post_id)}')">❤️ ${likesCount}</button>
-          <button class="btn btn-sm btn-secondary" onclick="openModalRoute('comments:post:${encodeURIComponent(p.post_id)}')">💬 ${commentsCount}</button>
-          <button class="btn btn-sm btn-secondary" onclick="sharePostUrl('${esc(p.post_id)}')">🔗 Udostępnij</button>
+          <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" data-action="like" data-target-type="post" data-target-id="${esc(p.post_id)}">❤️ ${likesCount}</button>
+          <button class="btn btn-sm btn-secondary" data-action="open-comments" data-target-type="post" data-target-id="${esc(p.post_id)}">💬 ${commentsCount}</button>
+          <button class="btn btn-sm btn-secondary" data-action="share-post" data-post-id="${esc(p.post_id)}">🔗 Udostępnij</button>
         </div>
         <button class="btn btn-sm btn-primary" onclick="navigate('/post/${encodeURIComponent(p.post_id)}')">Otwórz →</button>
       </div>
@@ -634,13 +810,9 @@ function renderPosts(pageNum = 1) {
     ? pageItems.map((p) => buildSocialCardHtml(p, isAdmin)).join("")
     : `<div class="card muted">Brak postów spełniających wybrane filtry.</div>`;
 
-  // Paginacja z osobnym URL dla każdej strony!
   const pag = document.getElementById("pagination-bar");
   pag.innerHTML = "";
-  const goTo = (pg) => {
-    navigate("/posty", { page: pg });
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
+  const goTo = (pg) => { navigate("/posty", { page: pg }); window.scrollTo({ top: 0, behavior: "smooth" }); };
 
   if (safePage > 1) {
     const prevBtn = document.createElement("button");
@@ -678,15 +850,12 @@ function renderPosts(pageNum = 1) {
 }
 
 ["search-input", "filter-discipline", "filter-league", "filter-club", "filter-sentiment", "sort-posts"].forEach((id) => {
-  const handler = () => {
-    state.lastBaseViewKey = null;
-    navigate("/posty", { page: 1 });
-  };
+  const handler = () => { state.lastBaseViewKey = null; navigate("/posty", { page: 1 }); };
   document.getElementById(id).addEventListener("input", handler);
   document.getElementById(id).addEventListener("change", handler);
 });
 
-// ============ OSOBNA STRONA POJEDYNCZEGO POSTA (#/post/{id}) ============
+// ============ OSOBNA STRONA POSTA ============
 function renderSinglePostPage(postId) {
   const container = document.getElementById("single-post-content");
   const post = state.posts.find((p) => p.post_id === postId);
@@ -709,7 +878,7 @@ function renderSinglePostPage(postId) {
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
         <button class="btn btn-sm btn-secondary" onclick="history.back()">← Wróć</button>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="btn btn-sm btn-secondary" onclick="sharePostUrl('${esc(post.post_id)}')">🔗 Udostępnij link</button>
+          <button class="btn btn-sm btn-secondary" data-action="share-post" data-post-id="${esc(post.post_id)}">🔗 Udostępnij link</button>
           ${isAdmin ? `
             <button class="btn btn-sm btn-secondary" onclick="openModalRoute('editTags:${encodeURIComponent(post.post_id)}')">🏷️ Edytuj tagi</button>
             <button class="btn btn-sm btn-danger" onclick="deletePost('${esc(post.post_id)}', true)">🗑 Usuń</button>
@@ -720,7 +889,7 @@ function renderSinglePostPage(postId) {
       <article class="card">
         <div class="social-card-head">
           <div class="social-author">
-            <div class="social-avatar">W!</div>
+            ${avatarHtml()}
             <div>
               <div class="social-name">Weszło</div>
               <div class="social-date">Opublikowano: ${fmtDate(post.published_at)}</div>
@@ -741,7 +910,6 @@ function renderSinglePostPage(postId) {
         ${post.message ? `<p class="post-msg" style="font-size:1.05rem;">${esc(post.message)}</p>` : ""}
         ${ext ? `<a class="ext-card" href="${ext}" target="_blank" rel="noopener noreferrer"><strong>${esc(post.external_title || "Zobacz artykuł")}</strong><div class="muted">${esc(ext)}</div></a>` : ""}
         ${thumb ? `<img class="single-post-img" src="${thumb}" alt="Obraz posta" onerror="this.style.display='none'" />` : ""}
-
         ${post.ai_reasoning ? `<div class="ai-reason">🤖 <strong>Analiza AI (${fmtDate(post.ai_analyzed_at)}):</strong> ${esc(post.ai_reasoning)}</div>` : ""}
 
         ${matchObj ? `
@@ -758,7 +926,7 @@ function renderSinglePostPage(postId) {
 
         <div class="engage-bar" style="border-top:1px solid var(--border); padding-top:14px;">
           <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
-            <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" id="like-btn-post-${esc(post.post_id)}" onclick="toggleLike('post','${esc(post.post_id)}')">❤️ Polub (${likesCount})</button>
+            <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" data-action="like" data-target-type="post" data-target-id="${esc(post.post_id)}">❤️ Polub (${likesCount})</button>
             <span class="muted">Komentarze użytkowników (${state.comments.filter((c) => c.target_type === "post" && c.target_id === post.post_id).length})</span>
           </div>
           <div id="inline-post-comments"></div>
@@ -770,7 +938,7 @@ function renderSinglePostPage(postId) {
   renderCommentsTreeInto("inline-post-comments", "post", post.post_id);
 }
 
-// ============ PRZEBUDOWANA TABELA EKSTRAKLASY + PROFIL KLUBU ============
+// ============ EKSTRAKLASA + PROFIL KLUBU ============
 function getTeamLast5(teamName) {
   return state.matches
     .filter((m) => m.status === "finished" && m.home_score !== null && m.away_score !== null && (m.home_team === teamName || m.away_team === teamName))
@@ -857,11 +1025,8 @@ function renderEkstraklasa() {
 
   const mode = roundFilterEl.value;
   let visibleMatches = state.matches;
-  if (mode === "with_posts") {
-    visibleMatches = state.matches.filter((m) => state.posts.some((p) => p.matched_match_id === m.match_id));
-  } else if (mode !== "all") {
-    visibleMatches = state.matches.filter((m) => String(m.round) === mode);
-  }
+  if (mode === "with_posts") visibleMatches = state.matches.filter((m) => state.posts.some((p) => p.matched_match_id === m.match_id));
+  else if (mode !== "all") visibleMatches = state.matches.filter((m) => String(m.round) === mode);
 
   document.getElementById("matches-list").innerHTML = visibleMatches.length
     ? visibleMatches.map((m) => buildMatchCardHtml(m)).join("")
@@ -896,8 +1061,8 @@ function buildMatchCardHtml(m) {
           `).join("")}
         </div>` : `<div class="muted" style="margin-top:6px;">Brak przypiętych postów Weszło dla tego meczu.</div>`}
       <div class="engage-bar" style="border-top:1px dashed var(--border);margin-top:10px;padding-top:8px;">
-        <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" id="like-btn-match-${esc(m.match_id)}" onclick="toggleLike('match','${esc(m.match_id)}')">❤️ Polub (${likesCount})</button>
-        <button class="btn btn-sm btn-secondary" onclick="openModalRoute('comments:match:${encodeURIComponent(m.match_id)}')">💬 Komentarze (${commentsCount})</button>
+        <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" data-action="like" data-target-type="match" data-target-id="${esc(m.match_id)}">❤️ Polub (${likesCount})</button>
+        <button class="btn btn-sm btn-secondary" data-action="open-comments" data-target-type="match" data-target-id="${esc(m.match_id)}">💬 Komentarze (${commentsCount})</button>
       </div>
     </div>
   `;
@@ -907,47 +1072,37 @@ document.querySelectorAll("#ekstraklasa-table th[data-sort]").forEach((th) => {
   th.addEventListener("click", () => {
     const col = th.dataset.sort;
     if (state.tableSort.col === col) state.tableSort.asc = !state.tableSort.asc;
-    else {
-      state.tableSort.col = col;
-      state.tableSort.asc = col === "position" || col === "team_name";
-    }
+    else { state.tableSort.col = col; state.tableSort.asc = col === "position" || col === "team_name"; }
     renderEkstraklasa();
   });
 });
 document.getElementById("match-round-filter").addEventListener("change", renderEkstraklasa);
 
-// ============ PROFIL KLUBU (#/klub/{nazwa}) ============
+// ============ PROFIL KLUBU + LAJKI I KOMENTARZE POD WYKRESAMI KLUBOWYMI ============
 function renderClubProfile(clubName, subView = "recent") {
   const container = document.getElementById("club-profile-content");
   const team = state.teams.find((t) => t.team_name === clubName);
   const clubPosts = state.posts.filter((p) => p.ekstraklasa_club === clubName || (p.ekstraklasa_clubs || []).includes(clubName));
   const clubMatches = state.matches.filter((m) => m.home_team === clubName || m.away_team === clubName);
 
-  const recentMatches = clubMatches
-    .filter((m) => m.status === "finished")
-    .sort((a, b) => (b.round - a.round) || (b.match_date || "").localeCompare(a.match_date || ""));
-  const upcomingMatches = clubMatches
-    .filter((m) => m.status !== "finished")
-    .sort((a, b) => (a.round - b.round) || (a.match_date || "").localeCompare(b.match_date || ""));
+  const recentMatches = clubMatches.filter((m) => m.status === "finished").sort((a, b) => (b.round - a.round) || (b.match_date || "").localeCompare(a.match_date || ""));
+  const upcomingMatches = clubMatches.filter((m) => m.status !== "finished").sort((a, b) => (a.round - b.round) || (a.match_date || "").localeCompare(b.match_date || ""));
 
   const pos = clubPosts.filter((p) => p.sentiment === "pozytywny").length;
   const neu = clubPosts.filter((p) => p.sentiment === "suchy_fakt").length;
   const neg = clubPosts.filter((p) => p.sentiment === "negatywny").length;
   const isAdmin = state.profile?.role === "admin";
 
+  const chart1TargetId = `club_sentiment:${clubName}`;
+  const chart2TargetId = `club_trend:${clubName}`;
+
   let bodyHtml = "";
   if (subView === "recent") {
-    bodyHtml = recentMatches.length
-      ? `<div class="matches-list">${recentMatches.map(buildMatchCardHtml).join("")}</div>`
-      : `<div class="card muted">Brak rozegranych meczów w bazie.</div>`;
+    bodyHtml = recentMatches.length ? `<div class="matches-list">${recentMatches.map(buildMatchCardHtml).join("")}</div>` : `<div class="card muted">Brak rozegranych meczów w bazie.</div>`;
   } else if (subView === "upcoming") {
-    bodyHtml = upcomingMatches.length
-      ? `<div class="matches-list">${upcomingMatches.map(buildMatchCardHtml).join("")}</div>`
-      : `<div class="card muted">Brak nadchodzących meczów w bazie.</div>`;
+    bodyHtml = upcomingMatches.length ? `<div class="matches-list">${upcomingMatches.map(buildMatchCardHtml).join("")}</div>` : `<div class="card muted">Brak nadchodzących meczów w bazie.</div>`;
   } else if (subView === "posts") {
-    bodyHtml = clubPosts.length
-      ? `<div class="posts-social-grid">${clubPosts.map((p) => buildSocialCardHtml(p, isAdmin)).join("")}</div>`
-      : `<div class="card muted">Brak postów Weszło dla tego klubu.</div>`;
+    bodyHtml = clubPosts.length ? `<div class="posts-social-grid">${clubPosts.map((p) => buildSocialCardHtml(p, isAdmin)).join("")}</div>` : `<div class="card muted">Brak postów Weszło dla tego klubu.</div>`;
   } else if (subView === "charts") {
     bodyHtml = `
       <div class="charts-grid">
@@ -959,11 +1114,13 @@ function renderClubProfile(clubName, subView = "recent") {
                 <option value="doughnut">Pierścieniowy</option>
                 <option value="pie">Kołowy</option>
                 <option value="bar">Słupkowy</option>
+                <option value="hbar">Poziomy</option>
               </select>
               <button class="btn btn-sm btn-secondary" onclick="exportCanvasPng('club-canvas-1', 'Stosunek Weszło do: ${esc(clubName)}', 'weszlo-klub-sentyment.png')">📥 PNG</button>
             </div>
           </div>
           <div class="canvas-wrap"><canvas id="club-canvas-1"></canvas></div>
+          <div class="engage-bar" id="engage-club-chart-1"></div>
         </div>
         <div class="card">
           <div class="card-head">
@@ -973,6 +1130,7 @@ function renderClubProfile(clubName, subView = "recent") {
             </div>
           </div>
           <div class="canvas-wrap"><canvas id="club-canvas-2"></canvas></div>
+          <div class="engage-bar" id="engage-club-chart-2"></div>
         </div>
       </div>
     `;
@@ -1008,7 +1166,11 @@ function renderClubProfile(clubName, subView = "recent") {
     ${bodyHtml}
   `;
 
-  if (subView === "charts") drawClubCharts(clubName);
+  if (subView === "charts") {
+    drawClubCharts(clubName);
+    renderModalTriggerBar("engage-club-chart-1", "chart", chart1TargetId);
+    renderModalTriggerBar("engage-club-chart-2", "chart", chart2TargetId);
+  }
 }
 
 window.drawClubCharts = (clubName) => {
@@ -1018,7 +1180,7 @@ window.drawClubCharts = (clubName) => {
   const neu = clubPosts.filter((p) => p.sentiment === "suchy_fakt").length;
   const neg = clubPosts.filter((p) => p.sentiment === "negatywny").length;
 
-  renderChartToCanvas("club-canvas-1", "club1", mode1, {
+  renderChartToCanvas("club-canvas-1", mode1, {
     labels: ["Pozytywny", "Suchy fakt", "Negatywny"],
     datasets: [{ label: clubName, data: [pos, neu, neg], backgroundColor: ["#10b981", "#3b82f6", "#ef4444"] }],
   });
@@ -1032,7 +1194,7 @@ window.drawClubCharts = (clubName) => {
     else byMonth[m].neu++;
   });
   const months = Object.keys(byMonth).sort();
-  renderChartToCanvas("club-canvas-2", "club2", "bar", {
+  renderChartToCanvas("club-canvas-2", "bar", {
     labels: months,
     datasets: [
       { label: "Pozytywny", data: months.map((m) => byMonth[m].pos), backgroundColor: "#10b981" },
@@ -1041,9 +1203,8 @@ window.drawClubCharts = (clubName) => {
     ],
   });
 };
-window.exportCanvasPng = exportCanvasPng;
 
-// ============ LAJKI I KOMENTARZE (MODAL + INLINE NA STRONIE POSTA) ============
+// ============ LAJKI, KOMENTARZE I DELEGACJA ZDARZEŃ ============
 function renderModalTriggerBar(containerId, targetType, targetId) {
   const el = document.getElementById(containerId);
   if (!el) return;
@@ -1053,11 +1214,30 @@ function renderModalTriggerBar(containerId, targetType, targetId) {
 
   el.innerHTML = `
     <div class="engage-controls">
-      <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" id="like-btn-${targetType}-${esc(targetId)}" onclick="toggleLike('${targetType}','${esc(targetId)}')">❤️ Polub (${likesCount})</button>
-      <button class="btn btn-sm btn-secondary" onclick="openModalRoute('comments:${targetType}:${encodeURIComponent(targetId)}')">💬 Komentarze (${commentsCount})</button>
+      <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" data-action="like" data-target-type="${esc(targetType)}" data-target-id="${esc(targetId)}">❤️ Polub (${likesCount})</button>
+      <button class="btn btn-sm btn-secondary" data-action="open-comments" data-target-type="${esc(targetType)}" data-target-id="${esc(targetId)}">💬 Komentarze (${commentsCount})</button>
     </div>
   `;
 }
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-action]");
+  if (!btn) return;
+  const action = btn.dataset.action;
+
+  if (action === "like") {
+    toggleLike(btn.dataset.targetType, btn.dataset.targetId);
+  } else if (action === "open-comments") {
+    openModalRoute(`comments:${btn.dataset.targetType}:${encodeURIComponent(btn.dataset.targetId)}`);
+  } else if (action === "share-post") {
+    sharePostUrl(btn.dataset.postId);
+  } else if (action === "share-chart") {
+    const key = btn.dataset.chartKey;
+    let club = btn.dataset.club || "";
+    if (!club && key === "sentiment") club = document.getElementById("sentiment-club-filter")?.value || "";
+    shareChartUrl(key, club);
+  }
+});
 
 function openCommentsModalUI(targetType, targetId) {
   const titles = { post: "Komentarze do posta", match: "Komentarze do meczu", chart: "Komentarze do wykresu", table: "Komentarze do tabeli Ekstraklasy" };
@@ -1073,7 +1253,7 @@ function renderCommentsTreeInto(containerId, targetType, targetId) {
   const targetComments = state.comments.filter((c) => c.target_type === targetType && c.target_id === targetId);
   el.innerHTML = `
     <div class="comments-tree">${targetComments.length ? buildCommentTreeHtml(targetComments, null, targetType, targetId, containerId) : `<p class="muted">Brak komentarzy — bądź pierwszy!</p>`}</div>
-    <form class="comment-form" onsubmit="submitComment(event,'${targetType}','${esc(targetId)}',null,'${containerId}')">
+    <form class="comment-form" data-target-type="${esc(targetType)}" data-target-id="${esc(targetId)}" data-parent-id="" data-container-id="${esc(containerId)}">
       <input type="text" required placeholder="Napisz komentarz..." />
       <button type="submit" class="btn btn-sm btn-primary">Wyślij</button>
     </form>
@@ -1094,9 +1274,9 @@ function buildCommentTreeHtml(all, parentId, targetType, targetId, containerId) 
       <div class="comment-body">${esc(c.content)}</div>
       <div class="comment-actions">
         <button class="link-btn" onclick="this.parentElement.nextElementSibling.classList.toggle('hidden')">Odpowiedz</button>
-        ${(c.user_id === state.user.id || isAdmin) ? `<button class="link-btn" style="color:#fca5a5" onclick="deleteComment('${c.id}','${targetType}','${esc(targetId)}','${containerId}')">Usuń</button>` : ""}
+        ${(c.user_id === state.user.id || isAdmin) ? `<button class="link-btn" style="color:#fca5a5" data-del-comment="${c.id}" data-target-type="${esc(targetType)}" data-target-id="${esc(targetId)}" data-container-id="${esc(containerId)}">Usuń</button>` : ""}
       </div>
-      <form class="comment-form hidden" onsubmit="submitComment(event,'${targetType}','${esc(targetId)}','${c.id}','${containerId}')">
+      <form class="comment-form hidden" data-target-type="${esc(targetType)}" data-target-id="${esc(targetId)}" data-parent-id="${c.id}" data-container-id="${esc(containerId)}">
         <input type="text" required placeholder="Odpowiedz dla ${esc(c.author_name)}..." />
         <button type="submit" class="btn btn-sm btn-primary">Odpowiedz</button>
       </form>
@@ -1105,7 +1285,54 @@ function buildCommentTreeHtml(all, parentId, targetType, targetId, containerId) 
   `).join("");
 }
 
-window.toggleLike = async (targetType, targetId) => {
+document.addEventListener("submit", async (e) => {
+  if (!e.target.classList.contains("comment-form")) return;
+  e.preventDefault();
+  const form = e.target;
+  const inp = form.querySelector("input");
+  const content = inp.value.trim();
+  if (!content) return;
+  const targetType = form.dataset.targetType;
+  const targetId = form.dataset.targetId;
+  const parentId = form.dataset.parentId || null;
+  const containerId = form.dataset.containerId;
+
+  const { data } = await sb.from("comments").insert({
+    parent_id: parentId,
+    target_type: targetType,
+    target_id: targetId,
+    user_id: state.user.id,
+    author_name: state.profile.display_name || state.profile.email,
+    content,
+  }).select().single();
+
+  if (data) {
+    state.comments.push(data);
+    renderCommentsTreeInto(containerId, targetType, targetId);
+    updateCommentCountersUI(targetType, targetId);
+  }
+});
+
+document.addEventListener("click", async (e) => {
+  const delBtn = e.target.closest("[data-del-comment]");
+  if (!delBtn) return;
+  const id = delBtn.dataset.delComment;
+  await sb.from("comments").delete().eq("id", id);
+  state.comments = state.comments.filter((c) => c.id !== id && c.parent_id !== id);
+  renderCommentsTreeInto(delBtn.dataset.containerId, delBtn.dataset.targetType, delBtn.dataset.targetId);
+  updateCommentCountersUI(delBtn.dataset.targetType, delBtn.dataset.targetId);
+});
+
+function updateCommentCountersUI(targetType, targetId) {
+  const cnt = state.comments.filter((c) => c.target_type === targetType && c.target_id === targetId).length;
+  document.querySelectorAll(`[data-action="open-comments"]`).forEach((btn) => {
+    if (btn.dataset.targetType === targetType && btn.dataset.targetId === targetId) {
+      btn.textContent = btn.textContent.includes("Komentarze") ? `💬 Komentarze (${cnt})` : `💬 ${cnt}`;
+    }
+  });
+}
+
+async function toggleLike(targetType, targetId) {
   const existing = state.likes.find((l) => l.target_type === targetType && l.target_id === targetId && l.user_id === state.user.id);
   if (existing) {
     await sb.from("likes").delete().eq("id", existing.id);
@@ -1124,44 +1351,15 @@ window.toggleLike = async (targetType, targetId) => {
   }
   const likesCount = state.likes.filter((l) => l.target_type === targetType && l.target_id === targetId).length;
   const nowLiked = !existing;
-  const btn = document.getElementById(`like-btn-${targetType}-${targetId}`);
-  if (btn) {
-    btn.classList.toggle("liked", nowLiked);
-    btn.textContent = btn.textContent.includes("Polub") ? `❤️ Polub (${likesCount})` : `❤️ ${likesCount}`;
-  }
-};
+  document.querySelectorAll(`[data-action="like"]`).forEach((btn) => {
+    if (btn.dataset.targetType === targetType && btn.dataset.targetId === targetId) {
+      btn.classList.toggle("liked", nowLiked);
+      btn.textContent = btn.textContent.includes("Polub") ? (btn.textContent.includes("wykres") ? `❤️ Polub wykres (${likesCount})` : `❤️ Polub (${likesCount})`) : `❤️ ${likesCount}`;
+    }
+  });
+}
 
-window.submitComment = async (e, targetType, targetId, parentId, containerId) => {
-  e.preventDefault();
-  const inp = e.target.querySelector("input");
-  const content = inp.value.trim();
-  if (!content) return;
-  const authorName = state.profile.display_name || state.profile.email;
-
-  const { data } = await sb.from("comments").insert({
-    parent_id: parentId,
-    target_type: targetType,
-    target_id: targetId,
-    user_id: state.user.id,
-    author_name: authorName,
-    content,
-  }).select().single();
-
-  if (data) {
-    state.comments.push(data);
-    renderCommentsTreeInto(containerId, targetType, targetId);
-    state.lastBaseViewKey = null;
-  }
-};
-
-window.deleteComment = async (id, targetType, targetId, containerId) => {
-  await sb.from("comments").delete().eq("id", id);
-  state.comments = state.comments.filter((c) => c.id !== id && c.parent_id !== id);
-  renderCommentsTreeInto(containerId, targetType, targetId);
-  state.lastBaseViewKey = null;
-};
-
-// ============ PANEL ADMINA ============
+// ============ PANEL ADMINA (PULPIT + OSOBNE PODSTRONY) ============
 async function callAdminEdge(payload) {
   const { data: { session } } = await sb.auth.getSession();
   const res = await fetch(`${SUPABASE_URL}/functions/v1/admin-users`, {
@@ -1177,70 +1375,120 @@ async function callAdminEdge(payload) {
 async function loadAdminData() {
   const [profRes, sessRes, logsRes] = await Promise.all([
     sb.from("profiles").select("*").order("created_at"),
-    sb.from("user_sessions").select("*").order("last_seen_at", { ascending: false }).limit(60),
-    sb.from("ai_logs").select("*").order("created_at", { ascending: false }).limit(200),
+    sb.from("user_sessions").select("*").order("last_seen_at", { ascending: false }).limit(80),
+    sb.from("ai_logs").select("*").order("created_at", { ascending: false }).limit(250),
   ]);
 
   state.profilesList = profRes.data || [];
-  const profMap = Object.fromEntries(state.profilesList.map((u) => [u.id, u]));
-  const logs = logsRes.data || [];
+  state.sessionsList = sessRes.data || [];
+  state.aiLogsList = logsRes.data || [];
+  renderAdminSubView(parseHash().path);
+}
+
+function renderAdminRoute(path) {
+  if (!state.profilesList.length && !state.aiLogsList.length) {
+    loadAdminData();
+    return;
+  }
+  renderAdminSubView(path);
+}
+
+function renderAdminSubView(path) {
+  ["admin-home-view", "admin-users-view", "admin-sessions-view", "admin-tags-view", "admin-logs-view"].forEach((id) => {
+    document.getElementById(id).classList.add("hidden");
+  });
 
   const totalPosts = state.posts.length;
   const donePosts = state.posts.filter((p) => p.ai_analyzed).length;
+  const logs = state.aiLogsList;
   const okLogs = logs.filter((l) => l.status === "ok");
   const avgMs = okLogs.length ? Math.round(okLogs.reduce((s, l) => s + (l.latency_ms || 0), 0) / okLogs.length) : 0;
   const errLogs = logs.filter((l) => l.status !== "ok").length;
+  const activeSessions = state.sessionsList.filter((s) => !s.is_revoked && (Date.now() - new Date(s.last_seen_at).getTime()) < 15 * 60 * 1000).length;
 
-  document.getElementById("admin-ai-kpis").innerHTML = `
-    <div class="kpi-box"><div class="kpi-label">Postęp AI</div><div class="kpi-val">${donePosts} / ${totalPosts} (${totalPosts ? Math.round((donePosts / totalPosts) * 100) : 0}%)</div></div>
-    <div class="kpi-box"><div class="kpi-label">Śr. czas odpowiedzi AI</div><div class="kpi-val">${avgMs} ms</div></div>
-    <div class="kpi-box"><div class="kpi-label">Skuteczność (ostatnie ${logs.length} logów)</div><div class="kpi-val">${logs.length ? Math.round((okLogs.length / logs.length) * 100) : 100}%</div></div>
-    <div class="kpi-box"><div class="kpi-label">Błędy / Limity AI</div><div class="kpi-val">${errLogs}</div></div>
-  `;
-
-  document.querySelector("#admin-users-table tbody").innerHTML = state.profilesList.map((u) => `
-    <tr>
-      <td><strong>${esc(u.display_name)}</strong><br><span class="muted">${esc(u.email)}</span></td>
-      <td>${esc(u.role)}</td>
-      <td>${u.is_active ? `<span class="status-ok">Aktywny</span>` : `<span class="status-err">Zablokowany</span>`}</td>
-      <td style="display:flex;gap:5px;flex-wrap:wrap;">
-        <button class="btn btn-sm btn-secondary" onclick="openModalRoute('user:${esc(u.id)}')">Edytuj</button>
-        ${u.id !== state.user.id ? `<button class="btn btn-sm btn-danger" onclick="deleteUser('${u.id}','${esc(u.email)}')">Usuń</button>` : ""}
-      </td>
-    </tr>
-  `).join("");
-
-  document.querySelector("#admin-sessions-table tbody").innerHTML = (sessRes.data || []).map((s) => {
-    const u = profMap[s.user_id];
-    return `
-      <tr>
-        <td>${esc(u?.display_name || u?.email || s.user_id)}</td>
-        <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(s.device_info)}">${esc(s.device_info)}</td>
-        <td>${fmtDate(s.last_seen_at)}</td>
-        <td>${s.is_revoked ? `<span class="status-err">Zamknięta</span>` : `<span class="status-ok">Aktywna</span>`}</td>
-        <td>${!s.is_revoked ? `<button class="btn btn-sm btn-danger" onclick="revokeSession('${s.id}')">Zamknij sesję</button>` : "-"}</td>
-      </tr>
+  if (path === "/admin" || path === "/admin/") {
+    document.getElementById("admin-home-view").classList.remove("hidden");
+    document.getElementById("admin-overview-kpis").innerHTML = `
+      <div class="kpi-box"><div class="kpi-label">Postęp analizy AI</div><div class="kpi-val">${donePosts} / ${totalPosts} (${totalPosts ? Math.round((donePosts / totalPosts) * 100) : 0}%)</div></div>
+      <div class="kpi-box"><div class="kpi-label">Sprawność AI (ostatnie logi)</div><div class="kpi-val">${logs.length ? Math.round((okLogs.length / logs.length) * 100) : 100}% • ${avgMs} ms</div></div>
+      <div class="kpi-box"><div class="kpi-label">Użytkownicy / Aktywne sesje</div><div class="kpi-val">${state.profilesList.length} / ${activeSessions}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Komentarze / Lajki / Kategorie</div><div class="kpi-val">${state.comments.length} / ${state.likes.length} / ${state.categories.length}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Mecze Ekstraklasy w bazie</div><div class="kpi-val">${state.matches.length}</div></div>
     `;
-  }).join("");
+    return;
+  }
 
-  document.getElementById("admin-categories-list").innerHTML = state.categories.map((c) => `
-    <span class="tag">${esc(c.category_type)}: ${esc(c.name)} <button class="link-btn" onclick="deleteCategory(${c.id})">✕</button></span>
-  `).join("");
+  if (path === "/admin/uzytkownicy") {
+    document.getElementById("admin-users-view").classList.remove("hidden");
+    document.querySelector("#admin-users-table tbody").innerHTML = state.profilesList.map((u) => `
+      <tr>
+        <td><strong>${esc(u.display_name)}</strong><br><span class="muted">${esc(u.email)}</span></td>
+        <td>${esc(u.role)}</td>
+        <td>${u.is_active ? `<span class="status-ok">Aktywny</span>` : `<span class="status-err">Zablokowany</span>`}</td>
+        <td class="muted">${fmtDate(u.created_at)}</td>
+        <td style="display:flex;gap:5px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-secondary" onclick="openModalRoute('user:${esc(u.id)}')">Edytuj</button>
+          ${u.id !== state.user.id ? `<button class="btn btn-sm btn-danger" onclick="deleteUser('${u.id}','${esc(u.email)}')">Usuń</button>` : ""}
+        </td>
+      </tr>
+    `).join("");
+    return;
+  }
 
-  document.querySelector("#admin-ai-logs-table tbody").innerHTML = logs.map((l) => `
-    <tr>
-      <td>${fmtDate(l.created_at)}</td>
-      <td>${esc(l.model)}</td>
-      <td class="${l.status === "ok" ? "status-ok" : "status-err"}">${esc(l.status)}</td>
-      <td>${l.latency_ms ?? "-"}</td>
-      <td>${(l.prompt_tokens || 0) + (l.output_tokens || 0)}</td>
-      <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(l.error_message || "")}">${esc(l.error_message || l.post_id || "")}</td>
-    </tr>
-  `).join("");
+  if (path === "/admin/sesje") {
+    document.getElementById("admin-sessions-view").classList.remove("hidden");
+    const profMap = Object.fromEntries(state.profilesList.map((u) => [u.id, u]));
+    document.querySelector("#admin-sessions-table tbody").innerHTML = state.sessionsList.map((s) => {
+      const u = profMap[s.user_id];
+      return `
+        <tr>
+          <td>${esc(u?.display_name || u?.email || s.user_id)}</td>
+          <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(s.device_info)}">${esc(s.device_info)}</td>
+          <td>${fmtDate(s.created_at)}</td>
+          <td>${fmtDate(s.last_seen_at)}</td>
+          <td>${s.is_revoked ? `<span class="status-err">Zamknięta</span>` : `<span class="status-ok">Aktywna</span>`}</td>
+          <td>${!s.is_revoked ? `<button class="btn btn-sm btn-danger" onclick="revokeSession('${s.id}')">Zamknij sesję</button>` : "-"}</td>
+        </tr>
+      `;
+    }).join("");
+    return;
+  }
+
+  if (path === "/admin/tagi") {
+    document.getElementById("admin-tags-view").classList.remove("hidden");
+    document.getElementById("admin-categories-list").innerHTML = state.categories.map((c) => `
+      <span class="tag">${esc(c.category_type)}: ${esc(c.name)} <button class="link-btn" onclick="deleteCategory(${c.id})">✕</button></span>
+    `).join("");
+    return;
+  }
+
+  if (path === "/admin/logi") {
+    document.getElementById("admin-logs-view").classList.remove("hidden");
+    document.getElementById("admin-ai-kpis").innerHTML = `
+      <div class="kpi-box"><div class="kpi-label">Przeanalizowane posty</div><div class="kpi-val">${donePosts} / ${totalPosts}</div></div>
+      <div class="kpi-box"><div class="kpi-label">Śr. czas odpowiedzi AI</div><div class="kpi-val">${avgMs} ms</div></div>
+      <div class="kpi-box"><div class="kpi-label">Skuteczność</div><div class="kpi-val">${logs.length ? Math.round((okLogs.length / logs.length) * 100) : 100}%</div></div>
+      <div class="kpi-box"><div class="kpi-label">Błędy / Limity</div><div class="kpi-val">${errLogs}</div></div>
+    `;
+    const filterVal = document.getElementById("admin-logs-filter").value;
+    const filteredLogs = logs.filter((l) => filterVal === "all" ? true : (filterVal === "ok" ? l.status === "ok" : l.status !== "ok"));
+    document.querySelector("#admin-ai-logs-table tbody").innerHTML = filteredLogs.map((l) => `
+      <tr>
+        <td>${fmtDate(l.created_at)}</td>
+        <td>${esc(l.model)}</td>
+        <td class="${l.status === "ok" ? "status-ok" : "status-err"}">${esc(l.status)}</td>
+        <td>${l.latency_ms ?? "-"}</td>
+        <td>${(l.prompt_tokens || 0) + (l.output_tokens || 0)}</td>
+        <td style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(l.error_message || "")}">${esc(l.error_message || l.post_id || "")}</td>
+      </tr>
+    `).join("");
+  }
 }
 
 document.getElementById("refresh-sessions-btn").addEventListener("click", loadAdminData);
 document.getElementById("refresh-logs-btn").addEventListener("click", loadAdminData);
+document.getElementById("admin-logs-filter").addEventListener("change", () => renderAdminSubView("/admin/logi"));
+window.loadAdminData = loadAdminData;
 
 document.getElementById("add-category-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -1396,6 +1644,10 @@ window.revokeSession = async (sid) => {
   } catch (err) {
     alert("Błąd: " + err.message);
   }
+};
+
+initAuth();
+
 };
 
 initAuth();
