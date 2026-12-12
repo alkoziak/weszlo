@@ -15,9 +15,9 @@ const state = {
   comments: [],
   profilesList: [],
   charts: {},
-  currentPage: 1,
   perPage: 12,
-  openComments: new Set(),
+  tableSort: { col: "position", asc: true },
+  lastBaseViewKey: null,
 };
 
 const PALETTE = ["#e11d48", "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#06b6d4", "#ec4899", "#84cc16", "#f97316", "#6366f1", "#14b8a6", "#64748b"];
@@ -44,10 +44,169 @@ function sentimentLabel(s) {
   return "Suchy fakt";
 }
 
-function closeModal(id) {
-  document.getElementById(id).classList.add("hidden");
+function showToast(msg) {
+  const t = document.getElementById("toast-msg");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => t.classList.add("hidden"), 2500);
 }
-window.closeModal = closeModal;
+
+function sharePostUrl(postId) {
+  const base = window.location.href.split("#")[0];
+  const url = `${base}#/post/${encodeURIComponent(postId)}`;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(() => showToast("🔗 Skopiowano link do posta!"));
+  } else {
+    const ta = document.createElement("textarea");
+    ta.value = url;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    showToast("🔗 Skopiowano link do posta!");
+  }
+}
+window.sharePostUrl = sharePostUrl;
+
+// ============ ROUTING URL (#/...) I HISTORIA PRZEGLĄDARKI ============
+function parseHash() {
+  let raw = window.location.hash || "#/wykresy";
+  if (!raw.startsWith("#/")) raw = "#/wykresy";
+  const withoutHash = raw.slice(1); // np. /posty?page=2&modal=...
+  const qIdx = withoutHash.indexOf("?");
+  const path = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const query = new URLSearchParams(qIdx >= 0 ? withoutHash.slice(qIdx + 1) : "");
+  return { path, query };
+}
+
+function buildHash(path, queryParams) {
+  const qStr = queryParams ? queryParams.toString() : "";
+  return `#${path}${qStr ? `?${qStr}` : ""}`;
+}
+
+function navigate(path, paramsObj = {}) {
+  const q = new URLSearchParams();
+  Object.entries(paramsObj).forEach(([k, v]) => {
+    if (v !== null && v !== undefined && v !== "") q.set(k, String(v));
+  });
+  const target = buildHash(path, q);
+  if (window.location.hash !== target) {
+    window.location.hash = target;
+  } else {
+    applyRouteFromHash();
+  }
+}
+window.navigate = navigate;
+
+function updateHashQuery(updates) {
+  const { path, query } = parseHash();
+  Object.entries(updates).forEach(([k, v]) => {
+    if (v === null || v === undefined || v === "") query.delete(k);
+    else query.set(k, String(v));
+  });
+  const target = buildHash(path, query);
+  if (window.location.hash !== target) window.location.hash = target;
+}
+
+window.openModalRoute = (modalCode) => updateHashQuery({ modal: modalCode });
+window.closeModalRoute = () => updateHashQuery({ modal: null });
+
+window.addEventListener("hashchange", () => {
+  if (state.user && state.profile) applyRouteFromHash();
+});
+
+function hideAllModals() {
+  document.getElementById("comments-modal").classList.add("hidden");
+  document.getElementById("edit-tags-modal").classList.add("hidden");
+  document.getElementById("user-modal").classList.add("hidden");
+}
+
+function applyRouteFromHash() {
+  const { path, query } = parseHash();
+  const isAdmin = state.profile?.role === "admin";
+  const baseKey = `${path}?page=${query.get("page") || "1"}&view=${query.get("view") || ""}`;
+
+  // Twarda ochrona widoku jeśli zmieniliśmy stronę główną
+  if (state.lastBaseViewKey !== baseKey) {
+    state.lastBaseViewKey = baseKey;
+    document.querySelectorAll(".view-panel").forEach((v) => v.classList.add("hidden"));
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+
+    if (path === "/wykresy" || path === "/") {
+      document.getElementById("view-wykresy").classList.remove("hidden");
+      document.querySelector('.tab-btn[data-route="/wykresy"]').classList.add("active");
+      renderDashboard();
+    } else if (path === "/posty") {
+      document.getElementById("view-posty").classList.remove("hidden");
+      document.querySelector('.tab-btn[data-route="/posty"]').classList.add("active");
+      const pageNum = Math.max(1, parseInt(query.get("page") || "1", 10) || 1);
+      renderPosts(pageNum);
+    } else if (path === "/ekstraklasa") {
+      document.getElementById("view-ekstraklasa").classList.remove("hidden");
+      document.querySelector('.tab-btn[data-route="/ekstraklasa"]').classList.add("active");
+      renderEkstraklasa();
+    } else if (path.startsWith("/klub/")) {
+      document.getElementById("view-klub").classList.remove("hidden");
+      document.querySelector('.tab-btn[data-route="/ekstraklasa"]').classList.add("active");
+      const clubName = decodeURIComponent(path.slice("/klub/".length));
+      const subView = query.get("view") || "recent";
+      renderClubProfile(clubName, subView);
+    } else if (path.startsWith("/post/")) {
+      document.getElementById("view-post").classList.remove("hidden");
+      document.querySelector('.tab-btn[data-route="/posty"]').classList.add("active");
+      const postId = decodeURIComponent(path.slice("/post/".length));
+      renderSinglePostPage(postId);
+    } else if (path === "/admin") {
+      document.getElementById("view-admin").classList.remove("hidden");
+      if (isAdmin) {
+        document.getElementById("admin-tab-btn").classList.add("active");
+        document.getElementById("admin-access-denied").classList.add("hidden");
+        document.getElementById("admin-panel-inner").classList.remove("hidden");
+        loadAdminData();
+      } else {
+        // Pancerna blokada przed dostępem przez skopiowany link
+        document.getElementById("admin-access-denied").classList.remove("hidden");
+        document.getElementById("admin-panel-inner").classList.add("hidden");
+      }
+    } else {
+      navigate("/wykresy");
+      return;
+    }
+  }
+
+  // Obsługa modali z URL (działa przycisk Cofnij!)
+  const modalParam = query.get("modal");
+  hideAllModals();
+  if (!modalParam) return;
+
+  if (modalParam.startsWith("comments:")) {
+    const parts = modalParam.split(":");
+    const tType = parts[1];
+    const tId = decodeURIComponent(parts.slice(2).join(":"));
+    openCommentsModalUI(tType, tId);
+  } else if (modalParam.startsWith("editTags:")) {
+    if (!isAdmin) {
+      alert("⛔ Brak uprawnień administratora.");
+      closeModalRoute();
+      return;
+    }
+    const postId = decodeURIComponent(modalParam.slice("editTags:".length));
+    openEditTagsUI(postId);
+  } else if (modalParam.startsWith("user:")) {
+    if (!isAdmin) {
+      alert("⛔ Brak uprawnień administratora.");
+      closeModalRoute();
+      return;
+    }
+    const uid = decodeURIComponent(modalParam.slice("user:".length));
+    openUserModalUI(uid);
+  }
+}
+
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => navigate(btn.dataset.route));
+});
 
 // ============ AUTH & SESJE ============
 async function startSessionTracking(user) {
@@ -126,6 +285,7 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
   }
   sessionStorage.removeItem("weszlo_sid");
   state.sessionRowId = null;
+  // Celowo NIE nadpisujemy window.location.hash — po zalogowaniu przeniesie dokładnie pod skopiowany link!
   await initAuth();
 });
 
@@ -174,15 +334,9 @@ async function fetchAllRows(table, orderCol = "id", ascending = true) {
 }
 
 async function loadAllData() {
-  const kpiEl = document.getElementById("kpi-grid");
-  kpiEl.innerHTML = `<div class="kpi-box"><div class="kpi-label">Ładowanie bazy danych...</div><div class="kpi-val" id="load-progress-val">0 postów</div></div>`;
-
   try {
     const [posts, catRes, teamsRes, matches, likes, comments] = await Promise.all([
-      fetchAllPosts((count) => {
-        const el = document.getElementById("load-progress-val");
-        if (el) el.textContent = `${count} postów...`;
-      }),
+      fetchAllPosts(),
       sb.from("categories").select("*").order("name"),
       sb.from("ekstraklasa_teams").select("*").order("position"),
       fetchAllRows("ekstraklasa_matches", "match_date", true),
@@ -201,25 +355,14 @@ async function loadAllData() {
     state.comments = comments;
 
     populateFilterDropdowns();
-    renderDashboard();
-    renderPosts();
-    renderEkstraklasa();
-    if (state.profile.role === "admin") await loadAdminData();
+    state.lastBaseViewKey = null;
+    if (!window.location.hash) window.location.hash = "#/wykresy";
+    applyRouteFromHash();
   } catch (err) {
     console.error("Błąd ładowania danych:", err);
-    kpiEl.innerHTML = `<div class="card error-text">Błąd podczas ładowania danych z Supabase: ${esc(err.message || String(err))}</div>`;
+    showToast("Błąd ładowania bazy: " + (err.message || String(err)));
   }
 }
-
-// ============ NAWIGACJA ============
-document.querySelectorAll(".tab-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
-    btn.classList.add("active");
-    document.getElementById(`tab-${btn.dataset.tab}`).classList.remove("hidden");
-  });
-});
 
 // ============ WYKRESY + EKSPORT PNG ============
 function renderDashboard() {
@@ -249,7 +392,7 @@ function renderDashboard() {
   drawChart("sentiment");
 
   ["chart_disciplines", "chart_ekstraklasa_share", "chart_clubs", "chart_club_sentiment"].forEach((cid) => {
-    renderEngageBar(`engage-${cid}`, "chart", cid);
+    renderModalTriggerBar(`engage-${cid}`, "chart", cid);
   });
 }
 
@@ -294,12 +437,9 @@ function getChartData(key) {
 
     if (selectedClub !== "__ALL__") {
       const sub = ek.filter((p) => p.ekstraklasa_club === selectedClub || (p.ekstraklasa_clubs || []).includes(selectedClub));
-      const pos = sub.filter((p) => p.sentiment === "pozytywny").length;
-      const neu = sub.filter((p) => p.sentiment === "suchy_fakt").length;
-      const neg = sub.filter((p) => p.sentiment === "negatywny").length;
       return {
         labels: ["Pozytywny", "Suchy fakt", "Negatywny"],
-        datasets: [{ label: selectedClub, data: [pos, neu, neg], backgroundColor: ["#10b981", "#3b82f6", "#ef4444"] }],
+        datasets: [{ label: selectedClub, data: [sub.filter((p) => p.sentiment === "pozytywny").length, sub.filter((p) => p.sentiment === "suchy_fakt").length, sub.filter((p) => p.sentiment === "negatywny").length], backgroundColor: ["#10b981", "#3b82f6", "#ef4444"] }],
       };
     }
 
@@ -324,28 +464,21 @@ function getChartData(key) {
   }
 }
 
-function drawChart(key) {
-  const selectEl = document.querySelector(`.chart-type-select[data-chart="${key}"]`);
-  const mode = selectEl ? selectEl.value : "pie";
+function renderChartToCanvas(canvasId, chartKey, mode, data) {
   const chartType = mode === "hbar" ? "bar" : mode;
   const isHorizontal = mode === "hbar";
-
-  const canvas = document.getElementById(`canvas-${key}`);
-  if (state.charts[key]) state.charts[key].destroy();
-
-  const data = getChartData(key);
+  const canvas = document.getElementById(canvasId);
+  if (state.charts[canvasId]) state.charts[canvasId].destroy();
   const isPie = chartType === "pie" || chartType === "doughnut";
 
-  state.charts[key] = new Chart(canvas, {
+  state.charts[canvasId] = new Chart(canvas, {
     type: chartType,
     data,
     options: {
       responsive: true,
       maintainAspectRatio: false,
       indexAxis: isHorizontal ? "y" : "x",
-      plugins: {
-        legend: { display: isPie || data.datasets.length > 1, labels: { color: "#cbd5e1", font: { size: 11 } } },
-      },
+      plugins: { legend: { display: isPie || data.datasets.length > 1, labels: { color: "#cbd5e1", font: { size: 11 } } } },
       scales: isPie ? {} : {
         x: { stacked: data.datasets.length > 1, ticks: { color: "#94a3b8" }, grid: { color: "#1e2430" } },
         y: { stacked: data.datasets.length > 1, ticks: { color: "#94a3b8", precision: 0 }, grid: { color: "#1e2430" } },
@@ -354,11 +487,35 @@ function drawChart(key) {
   });
 }
 
-document.querySelectorAll(".chart-type-select").forEach((sel) => {
-  sel.addEventListener("change", () => drawChart(sel.dataset.chart));
-});
-document.getElementById("sentiment-club-filter").addEventListener("change", () => drawChart("sentiment"));
+function drawChart(key) {
+  const selectEl = document.querySelector(`.chart-type-select[data-chart="${key}"]`);
+  const mode = selectEl ? selectEl.value : "pie";
+  renderChartToCanvas(`canvas-${key}`, key, mode, getChartData(key));
+}
 
+function exportCanvasPng(canvasId, title, filename) {
+  const src = document.getElementById(canvasId);
+  const out = document.createElement("canvas");
+  out.width = src.width;
+  out.height = src.height + 70;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#141821";
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.fillStyle = "#eef2f6";
+  ctx.font = "bold 18px Inter, sans-serif";
+  ctx.fillText(title, 20, 32);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "12px Inter, sans-serif";
+  ctx.fillText(`Weszło FB Analiza • ${new Date().toLocaleDateString("pl-PL")}`, 20, 52);
+  ctx.drawImage(src, 0, 70);
+  const a = document.createElement("a");
+  a.download = filename;
+  a.href = out.toDataURL("image/png");
+  a.click();
+}
+
+document.querySelectorAll(".chart-type-select").forEach((sel) => sel.addEventListener("change", () => drawChart(sel.dataset.chart)));
+document.getElementById("sentiment-club-filter").addEventListener("change", () => drawChart("sentiment"));
 document.querySelectorAll(".download-png-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const key = btn.dataset.chart;
@@ -367,29 +524,11 @@ document.querySelectorAll(".download-png-btn").forEach((btn) => {
       const club = document.getElementById("sentiment-club-filter").value;
       if (club !== "__ALL__") title = `Stosunek Weszło do: ${club}`;
     }
-    const src = document.getElementById(`canvas-${key}`);
-    const out = document.createElement("canvas");
-    out.width = src.width;
-    out.height = src.height + 70;
-    const ctx = out.getContext("2d");
-    ctx.fillStyle = "#141821";
-    ctx.fillRect(0, 0, out.width, out.height);
-    ctx.fillStyle = "#eef2f6";
-    ctx.font = "bold 18px Inter, sans-serif";
-    ctx.fillText(title, 20, 32);
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "12px Inter, sans-serif";
-    ctx.fillText(`Analizator Weszło FB • ${new Date().toLocaleDateString("pl-PL")}`, 20, 52);
-    ctx.drawImage(src, 0, 70);
-
-    const a = document.createElement("a");
-    a.download = `weszlo-${key}.png`;
-    a.href = out.toDataURL("image/png");
-    a.click();
+    exportCanvasPng(`canvas-${key}`, title, `weszlo-${key}.png`);
   });
 });
 
-// ============ BAZA POSTÓW (FILTRY, SORTOWANIE, PAGINACJA) ============
+// ============ BAZA POSTÓW (SOCIAL MEDIA 2 KOLUMNY + MODAL KOMENTARZY + UDOSTĘPNIJ) ============
 function populateFilterDropdowns() {
   const discs = [...new Set(state.posts.map((p) => p.sport_discipline).filter(Boolean))].sort();
   const leagues = [...new Set(state.posts.map((p) => p.football_league).filter(Boolean))].sort();
@@ -406,7 +545,59 @@ function populateFilterDropdowns() {
   fill("filter-club", "Wszystkie kluby", clubs);
 }
 
-function renderPosts() {
+function buildSocialCardHtml(p, isAdmin) {
+  const thumb = Array.isArray(p.media_urls) && p.media_urls.length ? safeUrl(p.media_urls[0]) : "";
+  const ext = safeUrl(p.external_url);
+  const myLike = state.likes.find((l) => l.target_type === "post" && l.target_id === p.post_id && l.user_id === state.user.id);
+  const likesCount = state.likes.filter((l) => l.target_type === "post" && l.target_id === p.post_id).length;
+  const commentsCount = state.comments.filter((c) => c.target_type === "post" && c.target_id === p.post_id).length;
+
+  return `
+    <article class="social-card">
+      <div>
+        <div class="social-card-head">
+          <div class="social-author social-clickable" onclick="navigate('/post/${encodeURIComponent(p.post_id)}')">
+            <div class="social-avatar">W!</div>
+            <div>
+              <div class="social-name">Weszło</div>
+              <div class="social-date">${fmtDate(p.published_at)}</div>
+            </div>
+          </div>
+          ${isAdmin ? `
+            <div style="display:flex;gap:4px;">
+              <button class="btn btn-sm btn-secondary" title="Edytuj tagi" onclick="openModalRoute('editTags:${encodeURIComponent(p.post_id)}')">🏷️</button>
+              <button class="btn btn-sm btn-danger" title="Usuń post" onclick="deletePost('${esc(p.post_id)}')">🗑</button>
+            </div>` : ""}
+        </div>
+
+        <div class="tags-row">
+          ${p.sport_discipline ? `<span class="tag">${esc(p.sport_discipline)}</span>` : `<span class="tag">Oczekuje na AI</span>`}
+          ${p.football_league ? `<span class="tag">${esc(p.football_league)}</span>` : ""}
+          ${p.ekstraklasa_club ? `<a href="#/klub/${encodeURIComponent(p.ekstraklasa_club)}" class="tag tag-link">⚽ ${esc(p.ekstraklasa_club)}</a>` : ""}
+          ${p.sentiment ? `<span class="tag tag-${esc(p.sentiment)}">${sentimentLabel(p.sentiment)}</span>` : ""}
+        </div>
+
+        <div class="social-clickable" onclick="navigate('/post/${encodeURIComponent(p.post_id)}')">
+          ${p.message ? `<p class="social-msg">${esc(p.message)}</p>` : `<p class="social-msg muted">(Wpis bez tekstu — kliknij, aby zobaczyć szczegóły)</p>`}
+        </div>
+
+        ${ext ? `<a class="ext-card" href="${ext}" target="_blank" rel="noopener noreferrer"><strong>${esc(p.external_title || "Zobacz artykuł")}</strong></a>` : ""}
+        ${thumb ? `<div class="social-media-wrap" onclick="navigate('/post/${encodeURIComponent(p.post_id)}')"><img class="social-media-img" src="${thumb}" alt="Obraz posta" loading="lazy" onerror="this.parentElement.style.display='none'" /></div>` : ""}
+      </div>
+
+      <div class="social-actions-bar">
+        <div class="social-actions-left">
+          <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" id="like-btn-post-${esc(p.post_id)}" onclick="toggleLike('post','${esc(p.post_id)}')">❤️ ${likesCount}</button>
+          <button class="btn btn-sm btn-secondary" onclick="openModalRoute('comments:post:${encodeURIComponent(p.post_id)}')">💬 ${commentsCount}</button>
+          <button class="btn btn-sm btn-secondary" onclick="sharePostUrl('${esc(p.post_id)}')">🔗 Udostępnij</button>
+        </div>
+        <button class="btn btn-sm btn-primary" onclick="navigate('/post/${encodeURIComponent(p.post_id)}')">Otwórz →</button>
+      </div>
+    </article>
+  `;
+}
+
+function renderPosts(pageNum = 1) {
   const q = document.getElementById("search-input").value.trim().toLowerCase();
   const fd = document.getElementById("filter-discipline").value;
   const fl = document.getElementById("filter-league").value;
@@ -433,67 +624,35 @@ function renderPosts() {
   });
 
   const totalPages = Math.max(1, Math.ceil(list.length / state.perPage));
-  if (state.currentPage > totalPages) state.currentPage = totalPages;
-  const start = (state.currentPage - 1) * state.perPage;
+  const safePage = Math.min(Math.max(1, pageNum), totalPages);
+  const start = (safePage - 1) * state.perPage;
   const pageItems = list.slice(start, start + state.perPage);
-
-  document.getElementById("posts-summary").textContent = `Znaleziono ${list.length} wpisów (z ${state.posts.length} w bazie) • Strona ${state.currentPage} z ${totalPages}`;
   const isAdmin = state.profile?.role === "admin";
-  const matchMap = Object.fromEntries(state.matches.map((m) => [m.match_id, m]));
 
-  document.getElementById("posts-list").innerHTML = pageItems.length
-    ? pageItems.map((p) => {
-        const thumb = Array.isArray(p.media_urls) && p.media_urls.length ? safeUrl(p.media_urls[0]) : "";
-        const ext = safeUrl(p.external_url);
-        const fb = safeUrl(p.url);
-        const matchObj = p.matched_match_id ? matchMap[p.matched_match_id] : null;
-        return `
-          <article class="post-card">
-            <div class="post-top">
-              <span class="muted">${fmtDate(p.published_at)}</span>
-              ${isAdmin ? `
-                <div style="display:flex;gap:6px;">
-                  <button class="btn btn-sm btn-secondary" onclick="openEditTags('${esc(p.post_id)}')">🏷️ Edytuj tagi</button>
-                  <button class="btn btn-sm btn-danger" onclick="deletePost('${esc(p.post_id)}')">🗑 Usuń</button>
-                </div>` : ""}
-            </div>
-            <div class="tags-row">
-              ${p.sport_discipline ? `<span class="tag">${esc(p.sport_discipline)}</span>` : `<span class="tag">Oczekuje na AI</span>`}
-              ${p.football_league ? `<span class="tag">${esc(p.football_league)}</span>` : ""}
-              ${p.ekstraklasa_club ? `<span class="tag">⚽ ${esc(p.ekstraklasa_club)}</span>` : ""}
-              ${p.sentiment ? `<span class="tag tag-${esc(p.sentiment)}">${sentimentLabel(p.sentiment)}</span>` : ""}
-              ${matchObj ? `<span class="tag">🏟️ Kol. ${matchObj.round}: ${esc(matchObj.home_team)} - ${esc(matchObj.away_team)}</span>` : ""}
-              ${p.admin_override ? `<span class="tag">✍️ Edytowano ręcznie</span>` : ""}
-            </div>
-            ${p.message ? `<p class="post-msg">${esc(p.message)}</p>` : ""}
-            ${ext ? `<a class="ext-card" href="${ext}" target="_blank" rel="noopener noreferrer"><strong>${esc(p.external_title || "Zobacz artykuł")}</strong><div class="muted">${esc(ext)}</div></a>` : ""}
-            ${thumb ? `<img class="post-media" src="${thumb}" alt="Obraz posta" loading="lazy" onerror="this.style.display='none'" />` : ""}
-            ${p.ai_reasoning ? `<div class="ai-reason">🤖 <strong>AI:</strong> ${esc(p.ai_reasoning)}</div>` : ""}
-            ${fb ? `<div class="post-metrics"><a href="${fb}" target="_blank" rel="noopener noreferrer" style="color:#fda4af;">Zobacz na Facebooku →</a></div>` : ""}
-            <div class="engage-bar" id="engage-post-${esc(p.post_id)}"></div>
-          </article>
-        `;
-      }).join("")
+  document.getElementById("posts-summary").textContent = `Znaleziono ${list.length} wpisów (z ${state.posts.length} w bazie) • Strona ${safePage} z ${totalPages}`;
+  document.getElementById("posts-grid").innerHTML = pageItems.length
+    ? pageItems.map((p) => buildSocialCardHtml(p, isAdmin)).join("")
     : `<div class="card muted">Brak postów spełniających wybrane filtry.</div>`;
 
-  pageItems.forEach((p) => renderEngageBar(`engage-post-${p.post_id}`, "post", p.post_id));
-
-  // Paginacja z przyciskami Poprzednia / Następna
+  // Paginacja z osobnym URL dla każdej strony!
   const pag = document.getElementById("pagination-bar");
   pag.innerHTML = "";
-  const goTo = (page) => { state.currentPage = page; renderPosts(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const goTo = (pg) => {
+    navigate("/posty", { page: pg });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
 
-  if (state.currentPage > 1) {
+  if (safePage > 1) {
     const prevBtn = document.createElement("button");
     prevBtn.className = "btn btn-sm btn-secondary";
     prevBtn.textContent = "« Poprzednia";
-    prevBtn.onclick = () => goTo(state.currentPage - 1);
+    prevBtn.onclick = () => goTo(safePage - 1);
     pag.appendChild(prevBtn);
   }
 
   let lastShown = 0;
   for (let i = 1; i <= totalPages; i++) {
-    if (totalPages > 9 && Math.abs(i - state.currentPage) > 2 && i !== 1 && i !== totalPages) continue;
+    if (totalPages > 9 && Math.abs(i - safePage) > 2 && i !== 1 && i !== totalPages) continue;
     if (i - lastShown > 1) {
       const dots = document.createElement("span");
       dots.className = "muted";
@@ -502,52 +661,188 @@ function renderPosts() {
       pag.appendChild(dots);
     }
     const b = document.createElement("button");
-    b.className = `btn btn-sm ${i === state.currentPage ? "btn-primary" : "btn-secondary"}`;
+    b.className = `btn btn-sm ${i === safePage ? "btn-primary" : "btn-secondary"}`;
     b.textContent = i;
     b.onclick = () => goTo(i);
     pag.appendChild(b);
     lastShown = i;
   }
 
-  if (state.currentPage < totalPages) {
+  if (safePage < totalPages) {
     const nextBtn = document.createElement("button");
     nextBtn.className = "btn btn-sm btn-secondary";
     nextBtn.textContent = "Następna »";
-    nextBtn.onclick = () => goTo(state.currentPage + 1);
+    nextBtn.onclick = () => goTo(safePage + 1);
     pag.appendChild(nextBtn);
   }
 }
 
 ["search-input", "filter-discipline", "filter-league", "filter-club", "filter-sentiment", "sort-posts"].forEach((id) => {
-  document.getElementById(id).addEventListener("input", () => { state.currentPage = 1; renderPosts(); });
-  document.getElementById(id).addEventListener("change", () => { state.currentPage = 1; renderPosts(); });
+  const handler = () => {
+    state.lastBaseViewKey = null;
+    navigate("/posty", { page: 1 });
+  };
+  document.getElementById(id).addEventListener("input", handler);
+  document.getElementById(id).addEventListener("change", handler);
 });
 
-// ============ EKSTRAKLASA: TABELA I MECZE ============
+// ============ OSOBNA STRONA POJEDYNCZEGO POSTA (#/post/{id}) ============
+function renderSinglePostPage(postId) {
+  const container = document.getElementById("single-post-content");
+  const post = state.posts.find((p) => p.post_id === postId);
+
+  if (!post) {
+    container.innerHTML = `<div class="card"><h2>Nie znaleziono posta</h2><p class="muted">Wpis o ID ${esc(postId)} nie istnieje w bazie.</p><button class="btn btn-primary" onclick="navigate('/posty')">Wróć do bazy postów</button></div>`;
+    return;
+  }
+
+  const isAdmin = state.profile?.role === "admin";
+  const thumb = Array.isArray(post.media_urls) && post.media_urls.length ? safeUrl(post.media_urls[0]) : "";
+  const ext = safeUrl(post.external_url);
+  const fb = safeUrl(post.url);
+  const matchObj = post.matched_match_id ? state.matches.find((m) => m.match_id === post.matched_match_id) : null;
+  const likesCount = state.likes.filter((l) => l.target_type === "post" && l.target_id === post.post_id).length;
+  const myLike = state.likes.find((l) => l.target_type === "post" && l.target_id === post.post_id && l.user_id === state.user.id);
+
+  container.innerHTML = `
+    <div class="single-post-wrap">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+        <button class="btn btn-sm btn-secondary" onclick="history.back()">← Wróć</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm btn-secondary" onclick="sharePostUrl('${esc(post.post_id)}')">🔗 Udostępnij link</button>
+          ${isAdmin ? `
+            <button class="btn btn-sm btn-secondary" onclick="openModalRoute('editTags:${encodeURIComponent(post.post_id)}')">🏷️ Edytuj tagi</button>
+            <button class="btn btn-sm btn-danger" onclick="deletePost('${esc(post.post_id)}', true)">🗑 Usuń</button>
+          ` : ""}
+        </div>
+      </div>
+
+      <article class="card">
+        <div class="social-card-head">
+          <div class="social-author">
+            <div class="social-avatar">W!</div>
+            <div>
+              <div class="social-name">Weszło</div>
+              <div class="social-date">Opublikowano: ${fmtDate(post.published_at)}</div>
+            </div>
+          </div>
+          ${fb ? `<a class="btn btn-sm btn-ghost" href="${fb}" target="_blank" rel="noopener noreferrer">Oryginał na FB →</a>` : ""}
+        </div>
+
+        <div class="tags-row">
+          ${post.sport_discipline ? `<span class="tag">${esc(post.sport_discipline)}</span>` : `<span class="tag">Oczekuje na AI</span>`}
+          ${post.football_league ? `<span class="tag">${esc(post.football_league)}</span>` : ""}
+          ${post.ekstraklasa_club ? `<a href="#/klub/${encodeURIComponent(post.ekstraklasa_club)}" class="tag tag-link">⚽ ${esc(post.ekstraklasa_club)}</a>` : ""}
+          ${post.sentiment ? `<span class="tag tag-${esc(post.sentiment)}">${sentimentLabel(post.sentiment)}</span>` : ""}
+          ${post.ai_model ? `<span class="tag">🤖 ${esc(post.ai_model)}</span>` : ""}
+          ${post.admin_override ? `<span class="tag">✍️ Edytowano ręcznie</span>` : ""}
+        </div>
+
+        ${post.message ? `<p class="post-msg" style="font-size:1.05rem;">${esc(post.message)}</p>` : ""}
+        ${ext ? `<a class="ext-card" href="${ext}" target="_blank" rel="noopener noreferrer"><strong>${esc(post.external_title || "Zobacz artykuł")}</strong><div class="muted">${esc(ext)}</div></a>` : ""}
+        ${thumb ? `<img class="single-post-img" src="${thumb}" alt="Obraz posta" onerror="this.style.display='none'" />` : ""}
+
+        ${post.ai_reasoning ? `<div class="ai-reason">🤖 <strong>Analiza AI (${fmtDate(post.ai_analyzed_at)}):</strong> ${esc(post.ai_reasoning)}</div>` : ""}
+
+        ${matchObj ? `
+          <div class="match-card" style="margin-bottom:14px;">
+            <div class="match-header">
+              <span>🏟️ Powiązany mecz: Kolejka ${matchObj.round} • ${fmtDate(matchObj.match_date)}</span>
+              <span>
+                <a class="club-link" href="#/klub/${encodeURIComponent(matchObj.home_team)}">${esc(matchObj.home_team)}</a>
+                <span class="match-score">${matchObj.home_score !== null ? `${matchObj.home_score} : ${matchObj.away_score}` : "vs"}</span>
+                <a class="club-link" href="#/klub/${encodeURIComponent(matchObj.away_team)}">${esc(matchObj.away_team)}</a>
+              </span>
+            </div>
+          </div>` : ""}
+
+        <div class="engage-bar" style="border-top:1px solid var(--border); padding-top:14px;">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">
+            <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" id="like-btn-post-${esc(post.post_id)}" onclick="toggleLike('post','${esc(post.post_id)}')">❤️ Polub (${likesCount})</button>
+            <span class="muted">Komentarze użytkowników (${state.comments.filter((c) => c.target_type === "post" && c.target_id === post.post_id).length})</span>
+          </div>
+          <div id="inline-post-comments"></div>
+        </div>
+      </article>
+    </div>
+  `;
+
+  renderCommentsTreeInto("inline-post-comments", "post", post.post_id);
+}
+
+// ============ PRZEBUDOWANA TABELA EKSTRAKLASY + PROFIL KLUBU ============
+function getTeamLast5(teamName) {
+  return state.matches
+    .filter((m) => m.status === "finished" && m.home_score !== null && m.away_score !== null && (m.home_team === teamName || m.away_team === teamName))
+    .sort((a, b) => (a.round - b.round) || (a.match_date || "").localeCompare(b.match_date || ""))
+    .slice(-5);
+}
+
+function renderLast5Pills(teamName) {
+  const last5 = getTeamLast5(teamName);
+  if (!last5.length) return `<span class="muted">-</span>`;
+  return `<div class="form-pills">` + last5.map((m) => {
+    const isHome = m.home_team === teamName;
+    const gf = isHome ? m.home_score : m.away_score;
+    const ga = isHome ? m.away_score : m.home_score;
+    const res = gf > ga ? "W" : (gf === ga ? "D" : "L");
+    const sym = res === "W" ? "✓" : (res === "D" ? "–" : "✕");
+    const tip = `Kol. ${m.round}: ${m.home_team} ${m.home_score}:${m.away_score} ${m.away_team}`;
+    return `<span class="form-dot form-${res}" title="${esc(tip)}">${sym}</span>`;
+  }).join("") + `</div>`;
+}
+
 function renderEkstraklasa() {
-  const tbody = document.querySelector("#ekstraklasa-table tbody");
   const ekPosts = state.posts.filter((p) => p.football_league === "Ekstraklasa");
 
-  tbody.innerHTML = state.teams.map((t) => {
+  const enriched = state.teams.map((t) => {
     const tp = ekPosts.filter((p) => p.ekstraklasa_club === t.team_name || (p.ekstraklasa_clubs || []).includes(t.team_name));
-    const pos = tp.filter((p) => p.sentiment === "pozytywny").length;
-    const neu = tp.filter((p) => p.sentiment === "suchy_fakt").length;
-    const neg = tp.filter((p) => p.sentiment === "negatywny").length;
-    return `
-      <tr>
-        <td>${t.position}</td>
-        <td><strong>${esc(t.team_name)}</strong></td>
-        <td>${t.matches_played}</td>
-        <td><strong>${t.points}</strong></td>
-        <td>${t.wins}</td><td>${t.draws}</td><td>${t.losses}</td>
-        <td>${t.goals_for}-${t.goals_against}</td>
-        <td><strong>${tp.length}</strong></td>
-        <td><span style="color:#6ee7b7">+${pos}</span> / <span style="color:#93c5fd">${neu}</span> / <span style="color:#fca5a5">-${neg}</span></td>
-      </tr>
-    `;
-  }).join("");
+    return {
+      ...t,
+      goal_diff: (t.goals_for || 0) - (t.goals_against || 0),
+      mentions: tp.length,
+      pos_count: tp.filter((p) => p.sentiment === "pozytywny").length,
+      neu_count: tp.filter((p) => p.sentiment === "suchy_fakt").length,
+      neg_count: tp.filter((p) => p.sentiment === "negatywny").length,
+    };
+  });
 
-  renderEngageBar("engage-table_ekstraklasa", "table", "ekstraklasa_table");
+  const { col, asc } = state.tableSort;
+  enriched.sort((a, b) => {
+    const va = a[col] ?? 0;
+    const vb = b[col] ?? 0;
+    if (typeof va === "string") return asc ? va.localeCompare(vb, "pl") : vb.localeCompare(va, "pl");
+    return asc ? va - vb : vb - va;
+  });
+
+  document.querySelectorAll("#ekstraklasa-table th[data-sort]").forEach((th) => {
+    th.classList.remove("sort-active");
+    const baseTxt = th.textContent.replace(/ [▲▼]$/, "");
+    if (th.dataset.sort === col) {
+      th.classList.add("sort-active");
+      th.textContent = `${baseTxt} ${asc ? "▲" : "▼"}`;
+    } else {
+      th.textContent = baseTxt;
+    }
+  });
+
+  document.querySelector("#ekstraklasa-table tbody").innerHTML = enriched.map((t) => `
+    <tr>
+      <td>${t.position}</td>
+      <td><a class="club-link" href="#/klub/${encodeURIComponent(t.team_name)}">${esc(t.team_name)}</a></td>
+      <td>${t.matches_played}</td>
+      <td><strong>${t.points}</strong></td>
+      <td>${t.wins}</td><td>${t.draws}</td><td>${t.losses}</td>
+      <td>${t.goals_for}-${t.goals_against}</td>
+      <td>${renderLast5Pills(t.team_name)}</td>
+      <td><strong>${t.mentions}</strong></td>
+      <td style="color:#6ee7b7">+${t.pos_count}</td>
+      <td style="color:#93c5fd">${t.neu_count}</td>
+      <td style="color:#fca5a5">-${t.neg_count}</td>
+    </tr>
+  `).join("");
+
+  renderModalTriggerBar("engage-table_ekstraklasa", "table", "ekstraklasa_table");
 
   const roundFilterEl = document.getElementById("match-round-filter");
   if (roundFilterEl.options.length === 2) {
@@ -568,63 +863,220 @@ function renderEkstraklasa() {
     visibleMatches = state.matches.filter((m) => String(m.round) === mode);
   }
 
-  const listEl = document.getElementById("matches-list");
-  listEl.innerHTML = visibleMatches.length
-    ? visibleMatches.map((m) => {
-        const mPosts = state.posts.filter((p) => p.matched_match_id === m.match_id);
-        const score = m.home_score !== null ? `${m.home_score} : ${m.away_score}` : "vs";
-        return `
-          <div class="match-card">
-            <div class="match-header">
-              <span>Kolejka ${m.round} • ${fmtDate(m.match_date)}</span>
-              <span>${esc(m.home_team)} <span class="match-score">${score}</span> ${esc(m.away_team)}</span>
-            </div>
-            ${mPosts.length ? `
-              <div class="match-posts">
-                ${mPosts.map((mp) => `
-                  <div class="mini-post">
-                    <span class="tag tag-${esc(mp.sentiment)}">${sentimentLabel(mp.sentiment)}</span>
-                    ${esc((mp.message || mp.external_title || "").slice(0, 160))}...
-                  </div>
-                `).join("")}
-              </div>` : `<div class="muted" style="margin-top:6px;">Brak przypiętych postów Weszło dla tego meczu.</div>`}
-            <div class="engage-bar" id="engage-match-${esc(m.match_id)}"></div>
-          </div>
-        `;
-      }).join("")
+  document.getElementById("matches-list").innerHTML = visibleMatches.length
+    ? visibleMatches.map((m) => buildMatchCardHtml(m)).join("")
     : `<p class="muted">Brak meczów do wyświetlenia dla wybranego filtra.</p>`;
-
-  visibleMatches.forEach((m) => renderEngageBar(`engage-match-${m.match_id}`, "match", m.match_id));
 }
+
+function buildMatchCardHtml(m) {
+  const mPosts = state.posts.filter((p) => p.matched_match_id === m.match_id);
+  const score = m.home_score !== null ? `${m.home_score} : ${m.away_score}` : "vs";
+  const likesCount = state.likes.filter((l) => l.target_type === "match" && l.target_id === m.match_id).length;
+  const myLike = state.likes.find((l) => l.target_type === "match" && l.target_id === m.match_id && l.user_id === state.user.id);
+  const commentsCount = state.comments.filter((c) => c.target_type === "match" && c.target_id === m.match_id).length;
+
+  return `
+    <div class="match-card">
+      <div class="match-header">
+        <span class="muted">Kolejka ${m.round} • ${fmtDate(m.match_date)}</span>
+        <span>
+          <a class="club-link" href="#/klub/${encodeURIComponent(m.home_team)}">${esc(m.home_team)}</a>
+          <span class="match-score">${score}</span>
+          <a class="club-link" href="#/klub/${encodeURIComponent(m.away_team)}">${esc(m.away_team)}</a>
+        </span>
+      </div>
+      ${mPosts.length ? `
+        <div class="match-posts">
+          ${mPosts.map((mp) => `
+            <a href="#/post/${encodeURIComponent(mp.post_id)}" class="mini-post">
+              <span class="tag tag-${esc(mp.sentiment)}">${sentimentLabel(mp.sentiment)}</span>
+              <span style="margin-left:6px;">${esc((mp.message || mp.external_title || "Zobacz wpis").slice(0, 170))}...</span>
+              <span class="muted" style="margin-left:6px;">(Otwórz wpis →)</span>
+            </a>
+          `).join("")}
+        </div>` : `<div class="muted" style="margin-top:6px;">Brak przypiętych postów Weszło dla tego meczu.</div>`}
+      <div class="engage-bar" style="border-top:1px dashed var(--border);margin-top:10px;padding-top:8px;">
+        <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" id="like-btn-match-${esc(m.match_id)}" onclick="toggleLike('match','${esc(m.match_id)}')">❤️ Polub (${likesCount})</button>
+        <button class="btn btn-sm btn-secondary" onclick="openModalRoute('comments:match:${encodeURIComponent(m.match_id)}')">💬 Komentarze (${commentsCount})</button>
+      </div>
+    </div>
+  `;
+}
+
+document.querySelectorAll("#ekstraklasa-table th[data-sort]").forEach((th) => {
+  th.addEventListener("click", () => {
+    const col = th.dataset.sort;
+    if (state.tableSort.col === col) state.tableSort.asc = !state.tableSort.asc;
+    else {
+      state.tableSort.col = col;
+      state.tableSort.asc = col === "position" || col === "team_name";
+    }
+    renderEkstraklasa();
+  });
+});
 document.getElementById("match-round-filter").addEventListener("change", renderEkstraklasa);
 
-// ============ LAJKI I KOMENTARZE DRZEWIASTE ============
-function renderEngageBar(containerId, targetType, targetId) {
+// ============ PROFIL KLUBU (#/klub/{nazwa}) ============
+function renderClubProfile(clubName, subView = "recent") {
+  const container = document.getElementById("club-profile-content");
+  const team = state.teams.find((t) => t.team_name === clubName);
+  const clubPosts = state.posts.filter((p) => p.ekstraklasa_club === clubName || (p.ekstraklasa_clubs || []).includes(clubName));
+  const clubMatches = state.matches.filter((m) => m.home_team === clubName || m.away_team === clubName);
+
+  const recentMatches = clubMatches
+    .filter((m) => m.status === "finished")
+    .sort((a, b) => (b.round - a.round) || (b.match_date || "").localeCompare(a.match_date || ""));
+  const upcomingMatches = clubMatches
+    .filter((m) => m.status !== "finished")
+    .sort((a, b) => (a.round - b.round) || (a.match_date || "").localeCompare(b.match_date || ""));
+
+  const pos = clubPosts.filter((p) => p.sentiment === "pozytywny").length;
+  const neu = clubPosts.filter((p) => p.sentiment === "suchy_fakt").length;
+  const neg = clubPosts.filter((p) => p.sentiment === "negatywny").length;
+  const isAdmin = state.profile?.role === "admin";
+
+  let bodyHtml = "";
+  if (subView === "recent") {
+    bodyHtml = recentMatches.length
+      ? `<div class="matches-list">${recentMatches.map(buildMatchCardHtml).join("")}</div>`
+      : `<div class="card muted">Brak rozegranych meczów w bazie.</div>`;
+  } else if (subView === "upcoming") {
+    bodyHtml = upcomingMatches.length
+      ? `<div class="matches-list">${upcomingMatches.map(buildMatchCardHtml).join("")}</div>`
+      : `<div class="card muted">Brak nadchodzących meczów w bazie.</div>`;
+  } else if (subView === "posts") {
+    bodyHtml = clubPosts.length
+      ? `<div class="posts-social-grid">${clubPosts.map((p) => buildSocialCardHtml(p, isAdmin)).join("")}</div>`
+      : `<div class="card muted">Brak postów Weszło dla tego klubu.</div>`;
+  } else if (subView === "charts") {
+    bodyHtml = `
+      <div class="charts-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>Stosunek Weszło do: ${esc(clubName)}</h3>
+            <div class="chart-actions">
+              <select id="club-chart-type-1" onchange="drawClubCharts('${esc(clubName)}')">
+                <option value="doughnut">Pierścieniowy</option>
+                <option value="pie">Kołowy</option>
+                <option value="bar">Słupkowy</option>
+              </select>
+              <button class="btn btn-sm btn-secondary" onclick="exportCanvasPng('club-canvas-1', 'Stosunek Weszło do: ${esc(clubName)}', 'weszlo-klub-sentyment.png')">📥 PNG</button>
+            </div>
+          </div>
+          <div class="canvas-wrap"><canvas id="club-canvas-1"></canvas></div>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Sentyment w kolejnych miesiącach</h3>
+            <div class="chart-actions">
+              <button class="btn btn-sm btn-secondary" onclick="exportCanvasPng('club-canvas-2', 'Trend sentymentu Weszło: ${esc(clubName)}', 'weszlo-klub-trend.png')">📥 PNG</button>
+            </div>
+          </div>
+          <div class="canvas-wrap"><canvas id="club-canvas-2"></canvas></div>
+        </div>
+      </div>
+    `;
+  }
+
+  container.innerHTML = `
+    <div style="margin-bottom:14px;">
+      <button class="btn btn-sm btn-secondary" onclick="navigate('/ekstraklasa')">← Wróć do tabeli Ekstraklasy</button>
+    </div>
+    <div class="club-hero">
+      <div class="card-head" style="margin-bottom:12px;">
+        <div>
+          <span class="brand-badge">PROFIL KLUBU EKSTRAKLASY</span>
+          <h2 style="margin:4px 0 0; font-size:1.6rem;">${esc(clubName)}</h2>
+        </div>
+        <div>${renderLast5Pills(clubName)}</div>
+      </div>
+      <div class="kpi-grid" style="margin-bottom:0;">
+        <div class="kpi-box"><div class="kpi-label">Pozycja / Punkty</div><div class="kpi-val">${team ? `${team.position}. miejsce (${team.points} pkt)` : "Brak w tabeli"}</div></div>
+        <div class="kpi-box"><div class="kpi-label">Bilans meczów (Z-R-P)</div><div class="kpi-val">${team ? `${team.wins}-${team.draws}-${team.losses}` : "-"}</div></div>
+        <div class="kpi-box"><div class="kpi-label">Wzmianki Weszło</div><div class="kpi-val">${clubPosts.length}</div></div>
+        <div class="kpi-box"><div class="kpi-label">Sentyment (+ / Fakt / -)</div><div class="kpi-val"><span style="color:#6ee7b7">+${pos}</span> / <span style="color:#93c5fd">${neu}</span> / <span style="color:#fca5a5">-${neg}</span></div></div>
+      </div>
+    </div>
+
+    <div class="club-tabs">
+      <button class="btn ${subView === "recent" ? "btn-primary" : "btn-secondary"}" onclick="navigate('/klub/${encodeURIComponent(clubName)}', { view: 'recent' })">⏮️ Ostatnie mecze (${recentMatches.length})</button>
+      <button class="btn ${subView === "upcoming" ? "btn-primary" : "btn-secondary"}" onclick="navigate('/klub/${encodeURIComponent(clubName)}', { view: 'upcoming' })">⏭️ Następne mecze (${upcomingMatches.length})</button>
+      <button class="btn ${subView === "posts" ? "btn-primary" : "btn-secondary"}" onclick="navigate('/klub/${encodeURIComponent(clubName)}', { view: 'posts' })">📰 Posty Weszło (${clubPosts.length})</button>
+      <button class="btn ${subView === "charts" ? "btn-primary" : "btn-secondary"}" onclick="navigate('/klub/${encodeURIComponent(clubName)}', { view: 'charts' })">📊 Wykresy stosunku</button>
+    </div>
+
+    ${bodyHtml}
+  `;
+
+  if (subView === "charts") drawClubCharts(clubName);
+}
+
+window.drawClubCharts = (clubName) => {
+  const clubPosts = state.posts.filter((p) => p.ekstraklasa_club === clubName || (p.ekstraklasa_clubs || []).includes(clubName));
+  const mode1 = document.getElementById("club-chart-type-1")?.value || "doughnut";
+  const pos = clubPosts.filter((p) => p.sentiment === "pozytywny").length;
+  const neu = clubPosts.filter((p) => p.sentiment === "suchy_fakt").length;
+  const neg = clubPosts.filter((p) => p.sentiment === "negatywny").length;
+
+  renderChartToCanvas("club-canvas-1", "club1", mode1, {
+    labels: ["Pozytywny", "Suchy fakt", "Negatywny"],
+    datasets: [{ label: clubName, data: [pos, neu, neg], backgroundColor: ["#10b981", "#3b82f6", "#ef4444"] }],
+  });
+
+  const byMonth = {};
+  clubPosts.forEach((p) => {
+    const m = (p.published_at || "").slice(0, 7) || "Nieznana";
+    if (!byMonth[m]) byMonth[m] = { pos: 0, neu: 0, neg: 0 };
+    if (p.sentiment === "pozytywny") byMonth[m].pos++;
+    else if (p.sentiment === "negatywny") byMonth[m].neg++;
+    else byMonth[m].neu++;
+  });
+  const months = Object.keys(byMonth).sort();
+  renderChartToCanvas("club-canvas-2", "club2", "bar", {
+    labels: months,
+    datasets: [
+      { label: "Pozytywny", data: months.map((m) => byMonth[m].pos), backgroundColor: "#10b981" },
+      { label: "Suchy fakt", data: months.map((m) => byMonth[m].neu), backgroundColor: "#3b82f6" },
+      { label: "Negatywny", data: months.map((m) => byMonth[m].neg), backgroundColor: "#ef4444" },
+    ],
+  });
+};
+window.exportCanvasPng = exportCanvasPng;
+
+// ============ LAJKI I KOMENTARZE (MODAL + INLINE NA STRONIE POSTA) ============
+function renderModalTriggerBar(containerId, targetType, targetId) {
   const el = document.getElementById(containerId);
   if (!el) return;
-
-  const targetLikes = state.likes.filter((l) => l.target_type === targetType && l.target_id === targetId);
-  const myLike = targetLikes.find((l) => l.user_id === state.user.id);
-  const targetComments = state.comments.filter((c) => c.target_type === targetType && c.target_id === targetId);
-  const key = `${targetType}::${targetId}`;
-  const isOpen = state.openComments.has(key);
+  const likesCount = state.likes.filter((l) => l.target_type === targetType && l.target_id === targetId).length;
+  const myLike = state.likes.find((l) => l.target_type === targetType && l.target_id === targetId && l.user_id === state.user.id);
+  const commentsCount = state.comments.filter((c) => c.target_type === targetType && c.target_id === targetId).length;
 
   el.innerHTML = `
     <div class="engage-controls">
-      <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" onclick="toggleLike('${targetType}','${esc(targetId)}','${containerId}')">
-        ❤️ Polub (${targetLikes.length})
-      </button>
-      <button class="btn btn-sm btn-secondary" onclick="toggleCommentBox('${targetType}','${esc(targetId)}','${containerId}')">
-        💬 Komentarze (${targetComments.length})
-      </button>
+      <button class="btn btn-sm like-btn ${myLike ? "liked" : ""}" id="like-btn-${targetType}-${esc(targetId)}" onclick="toggleLike('${targetType}','${esc(targetId)}')">❤️ Polub (${likesCount})</button>
+      <button class="btn btn-sm btn-secondary" onclick="openModalRoute('comments:${targetType}:${encodeURIComponent(targetId)}')">💬 Komentarze (${commentsCount})</button>
     </div>
-    <div class="comments-box ${isOpen ? "" : "hidden"}">
-      <div class="comments-tree">${buildCommentTreeHtml(targetComments, null, targetType, targetId, containerId)}</div>
-      <form class="comment-form" onsubmit="submitComment(event,'${targetType}','${esc(targetId)}',null,'${containerId}')">
-        <input type="text" required placeholder="Napisz komentarz..." />
-        <button type="submit" class="btn btn-sm btn-primary">Wyślij</button>
-      </form>
-    </div>
+  `;
+}
+
+function openCommentsModalUI(targetType, targetId) {
+  const titles = { post: "Komentarze do posta", match: "Komentarze do meczu", chart: "Komentarze do wykresu", table: "Komentarze do tabeli Ekstraklasy" };
+  document.getElementById("comments-modal-title").textContent = titles[targetType] || "Komentarze";
+  document.getElementById("comments-modal-body").innerHTML = `<div id="modal-comments-tree"></div>`;
+  renderCommentsTreeInto("modal-comments-tree", targetType, targetId);
+  document.getElementById("comments-modal").classList.remove("hidden");
+}
+
+function renderCommentsTreeInto(containerId, targetType, targetId) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  const targetComments = state.comments.filter((c) => c.target_type === targetType && c.target_id === targetId);
+  el.innerHTML = `
+    <div class="comments-tree">${targetComments.length ? buildCommentTreeHtml(targetComments, null, targetType, targetId, containerId) : `<p class="muted">Brak komentarzy — bądź pierwszy!</p>`}</div>
+    <form class="comment-form" onsubmit="submitComment(event,'${targetType}','${esc(targetId)}',null,'${containerId}')">
+      <input type="text" required placeholder="Napisz komentarz..." />
+      <button type="submit" class="btn btn-sm btn-primary">Wyślij</button>
+    </form>
   `;
 }
 
@@ -653,14 +1105,7 @@ function buildCommentTreeHtml(all, parentId, targetType, targetId, containerId) 
   `).join("");
 }
 
-window.toggleCommentBox = (targetType, targetId, containerId) => {
-  const key = `${targetType}::${targetId}`;
-  if (state.openComments.has(key)) state.openComments.delete(key);
-  else state.openComments.add(key);
-  renderEngageBar(containerId, targetType, targetId);
-};
-
-window.toggleLike = async (targetType, targetId, containerId) => {
+window.toggleLike = async (targetType, targetId) => {
   const existing = state.likes.find((l) => l.target_type === targetType && l.target_id === targetId && l.user_id === state.user.id);
   if (existing) {
     await sb.from("likes").delete().eq("id", existing.id);
@@ -677,7 +1122,13 @@ window.toggleLike = async (targetType, targetId, containerId) => {
       if (p) p.site_likes_count = (p.site_likes_count || 0) + 1;
     }
   }
-  renderEngageBar(containerId, targetType, targetId);
+  const likesCount = state.likes.filter((l) => l.target_type === targetType && l.target_id === targetId).length;
+  const nowLiked = !existing;
+  const btn = document.getElementById(`like-btn-${targetType}-${targetId}`);
+  if (btn) {
+    btn.classList.toggle("liked", nowLiked);
+    btn.textContent = btn.textContent.includes("Polub") ? `❤️ Polub (${likesCount})` : `❤️ ${likesCount}`;
+  }
 };
 
 window.submitComment = async (e, targetType, targetId, parentId, containerId) => {
@@ -698,15 +1149,16 @@ window.submitComment = async (e, targetType, targetId, parentId, containerId) =>
 
   if (data) {
     state.comments.push(data);
-    state.openComments.add(`${targetType}::${targetId}`);
-    renderEngageBar(containerId, targetType, targetId);
+    renderCommentsTreeInto(containerId, targetType, targetId);
+    state.lastBaseViewKey = null;
   }
 };
 
 window.deleteComment = async (id, targetType, targetId, containerId) => {
   await sb.from("comments").delete().eq("id", id);
   state.comments = state.comments.filter((c) => c.id !== id && c.parent_id !== id);
-  renderEngageBar(containerId, targetType, targetId);
+  renderCommentsTreeInto(containerId, targetType, targetId);
+  state.lastBaseViewKey = null;
 };
 
 // ============ PANEL ADMINA ============
@@ -714,11 +1166,7 @@ async function callAdminEdge(payload) {
   const { data: { session } } = await sb.auth.getSession();
   const res = await fetch(`${SUPABASE_URL}/functions/v1/admin-users`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${session.access_token}`,
-      apikey: SUPABASE_ANON_KEY,
-    },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}`, apikey: SUPABASE_ANON_KEY },
     body: JSON.stringify(payload),
   });
   const data = await res.json();
@@ -729,7 +1177,7 @@ async function callAdminEdge(payload) {
 async function loadAdminData() {
   const [profRes, sessRes, logsRes] = await Promise.all([
     sb.from("profiles").select("*").order("created_at"),
-    sb.from("user_sessions").select("*").order("last_seen_at", { ascending: false }).limit(50),
+    sb.from("user_sessions").select("*").order("last_seen_at", { ascending: false }).limit(60),
     sb.from("ai_logs").select("*").order("created_at", { ascending: false }).limit(200),
   ]);
 
@@ -756,7 +1204,7 @@ async function loadAdminData() {
       <td>${esc(u.role)}</td>
       <td>${u.is_active ? `<span class="status-ok">Aktywny</span>` : `<span class="status-err">Zablokowany</span>`}</td>
       <td style="display:flex;gap:5px;flex-wrap:wrap;">
-        <button class="btn btn-sm btn-secondary" onclick="openEditUser('${u.id}')">Edytuj</button>
+        <button class="btn btn-sm btn-secondary" onclick="openModalRoute('user:${esc(u.id)}')">Edytuj</button>
         ${u.id !== state.user.id ? `<button class="btn btn-sm btn-danger" onclick="deleteUser('${u.id}','${esc(u.email)}')">Usuń</button>` : ""}
       </td>
     </tr>
@@ -809,18 +1257,18 @@ window.deleteCategory = async (id) => {
   await loadAllData();
 };
 
-window.deletePost = async (postId) => {
+window.deletePost = async (postId, redirectBack = false) => {
   if (!confirm("Na pewno usunąć ten wpis Weszło z bazy?")) return;
   await sb.from("posts").delete().eq("post_id", postId);
   state.posts = state.posts.filter((p) => p.post_id !== postId);
-  renderDashboard();
-  renderPosts();
-  renderEkstraklasa();
+  state.lastBaseViewKey = null;
+  if (redirectBack) navigate("/posty");
+  else applyRouteFromHash();
 };
 
-window.openEditTags = (postId) => {
+function openEditTagsUI(postId) {
   const post = state.posts.find((p) => p.post_id === postId);
-  if (!post) return;
+  if (!post) { closeModalRoute(); return; }
   document.getElementById("edit-post-id").value = postId;
   document.getElementById("edit-new-discipline").value = "";
 
@@ -839,7 +1287,7 @@ window.openEditTags = (postId) => {
     state.matches.map((m) => `<option value="${esc(m.match_id)}" ${m.match_id === post.matched_match_id ? "selected" : ""}>Kol. ${m.round}: ${esc(m.home_team)} - ${esc(m.away_team)}</option>`).join("");
   document.getElementById("edit-sentiment").value = post.sentiment || "suchy_fakt";
   document.getElementById("edit-tags-modal").classList.remove("hidden");
-};
+}
 
 document.getElementById("edit-tags-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -865,27 +1313,30 @@ document.getElementById("edit-tags-form").addEventListener("submit", async (e) =
     admin_override: true,
   }).eq("post_id", postId);
 
-  closeModal("edit-tags-modal");
+  closeModalRoute();
   await loadAllData();
 });
 
-document.getElementById("open-add-user-btn").addEventListener("click", () => {
-  document.getElementById("user-modal-title").textContent = "Dodaj nowego użytkownika";
-  document.getElementById("um-user-id").value = "";
-  document.getElementById("um-email").value = "";
-  document.getElementById("um-email").disabled = false;
-  document.getElementById("um-name").value = "";
-  document.getElementById("um-password").value = "";
-  document.getElementById("um-password").required = true;
-  document.getElementById("um-role").value = "user";
-  document.getElementById("um-active").checked = true;
-  document.getElementById("um-active-wrap").classList.add("hidden");
-  document.getElementById("user-modal").classList.remove("hidden");
-});
+document.getElementById("open-add-user-btn").addEventListener("click", () => openModalRoute("user:new"));
 
-window.openEditUser = (uid) => {
+function openUserModalUI(uid) {
+  if (uid === "new") {
+    document.getElementById("user-modal-title").textContent = "Dodaj nowego użytkownika";
+    document.getElementById("um-user-id").value = "";
+    document.getElementById("um-email").value = "";
+    document.getElementById("um-email").disabled = false;
+    document.getElementById("um-name").value = "";
+    document.getElementById("um-password").value = "";
+    document.getElementById("um-password").required = true;
+    document.getElementById("um-role").value = "user";
+    document.getElementById("um-active").checked = true;
+    document.getElementById("um-active-wrap").classList.add("hidden");
+    document.getElementById("user-modal").classList.remove("hidden");
+    return;
+  }
+
   const u = state.profilesList.find((x) => x.id === uid);
-  if (!u) return;
+  if (!u) { closeModalRoute(); return; }
   document.getElementById("user-modal-title").textContent = "Edytuj użytkownika";
   document.getElementById("um-user-id").value = u.id;
   document.getElementById("um-email").value = u.email;
@@ -897,7 +1348,7 @@ window.openEditUser = (uid) => {
   document.getElementById("um-active").checked = u.is_active;
   document.getElementById("um-active-wrap").classList.remove("hidden");
   document.getElementById("user-modal").classList.remove("hidden");
-};
+}
 
 document.getElementById("user-modal-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -921,7 +1372,7 @@ document.getElementById("user-modal-form").addEventListener("submit", async (e) 
         password: document.getElementById("um-password").value || undefined,
       });
     }
-    closeModal("user-modal");
+    closeModalRoute();
     await loadAdminData();
   } catch (err) {
     alert("Błąd: " + err.message);
