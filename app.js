@@ -1648,6 +1648,3 @@ window.revokeSession = async (sid) => {
 
 initAuth();
 
-};
-
-initAuth();
